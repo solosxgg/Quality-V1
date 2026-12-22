@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NCNN_DIR="$ROOT_DIR/third_party/ncnn-android-vulkan"
+MODELS_DIR="$ROOT_DIR/app/src/main/assets/models"
+TMP_DIR="${TMPDIR:-/tmp}/topaz_deps"
+
+mkdir -p "$NCNN_DIR" "$MODELS_DIR" "$TMP_DIR"
+
+echo "=== 1. Fetching latest ncnn-android-vulkan-shared release ==="
+RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/Tencent/ncnn/releases/latest")
+NCNN_URL=$(echo "$RELEASE_JSON" | grep -oE '"browser_download_url":\s*"[^"]*ncnn-[^"]*-android-vulkan-shared\.zip"' | head -n 1 | cut -d'"' -f4)
+
+if [[ -z "$NCNN_URL" ]]; then
+    echo "Error: Could not find ncnn-android-vulkan-shared.zip in latest Tencent/ncnn release."
+    exit 1
+fi
+
+echo "Downloading: $NCNN_URL"
+NCNN_ZIP="$TMP_DIR/ncnn-android-vulkan-shared.zip"
+curl -fSL "$NCNN_URL" -o "$NCNN_ZIP"
+
+echo "Extracting to $NCNN_DIR..."
+rm -rf "$TMP_DIR/ncnn_extract"
+unzip -q "$NCNN_ZIP" -d "$TMP_DIR/ncnn_extract"
+
+# Handle nested top-level folder inside the zip
+EXTRACTED_SUBDIR=$(find "$TMP_DIR/ncnn_extract" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+rm -rf "$NCNN_DIR"
+mkdir -p "$NCNN_DIR"
+cp -a "$EXTRACTED_SUBDIR"/. "$NCNN_DIR"/
+
+echo "=== 2. Downloading realesr-animevideov3-x4 NCNN model files ==="
+REALESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+REALESRGAN_ZIP="$TMP_DIR/realesrgan-ncnn-vulkan.zip"
+curl -fSL "$REALESRGAN_URL" -o "$REALESRGAN_ZIP"
+unzip -j -o "$REALESRGAN_ZIP" "models/realesr-animevideov3-x4.param" "models/realesr-animevideov3-x4.bin" -d "$MODELS_DIR"
+
+echo "=== Done! ==="
+echo "ncnn installed at: $NCNN_DIR"
+echo "Models installed at: $MODELS_DIR"
+ls -lh "$MODELS_DIR"
