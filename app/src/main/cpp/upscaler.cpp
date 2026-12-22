@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 
+#include "cpu.h"
 #include "gpu.h"
 
 #define TAG "TopazUpscaler"
