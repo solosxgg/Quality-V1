@@ -26,6 +26,17 @@ class NativeUpscaler {
     external fun nativeUpscaleBitmap(
         inputBitmap: Bitmap,
         outputBitmap: Bitmap,
+        polishStrength: Float,
+        scale: Int,
         progressCallback: ProgressCallback?
+    ): Int
+
+    external fun nativeUpscaleRgba(
+        inRgba: ByteArray,
+        width: Int,
+        height: Int,
+        outRgba: ByteArray,
+        polishStrength: Float,
+        scale: Int
     ): Int
 }

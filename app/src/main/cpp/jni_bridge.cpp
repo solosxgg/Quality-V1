@@ -6,7 +6,9 @@
 #include <memory>
 #include <string>
 
+#include "topaz_polish.h"
 #include "upscaler.h"
+#include <vector>
 
 #define TAG "TopazJNI"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -71,6 +73,8 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
     jobject /* thiz */,
     jobject inputBitmap,
     jobject outputBitmap,
+    jfloat polishStrength,
+    jint scale,
     jobject progressCallback
 ) {
     if (!gUpscaler) {
@@ -113,23 +117,119 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
 
     gCancelFlag.store(false, std::memory_order_relaxed);
 
-    int result = gUpscaler->upscaleRgba(
-        static_cast<const uint8_t*>(inPixels),
-        static_cast<int>(inInfo.width),
-        static_cast<int>(inInfo.height),
-        static_cast<uint8_t*>(outPixels),
-        256, // tileSize
-        16,  // pad
-        [&](int percent) {
-            if (progressCallback != nullptr && onProgressMethod != nullptr) {
-                env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
-            }
-        },
-        gCancelFlag
-    );
+    const int inW = static_cast<int>(inInfo.width);
+    const int inH = static_cast<int>(inInfo.height);
+    int result = -1;
+
+    auto progressCb = [&](int percent) {
+        if (progressCallback != nullptr && onProgressMethod != nullptr) {
+            env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
+        }
+    };
+
+    if (scale == 2) {
+        const int tmpW = inW * 4;
+        const int tmpH = inH * 4;
+        std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * tmpH * 4);
+        result = gUpscaler->upscaleRgba(
+            static_cast<const uint8_t*>(inPixels),
+            inW,
+            inH,
+            tmp4x.data(),
+            256,
+            16,
+            progressCb,
+            gCancelFlag
+        );
+        if (result == 0) {
+            topaz::applyTopazPolish(tmp4x.data(), tmpW, tmpH, polishStrength);
+            topaz::downsample2xRgba(tmp4x.data(), tmpW, tmpH, static_cast<uint8_t*>(outPixels));
+        }
+    } else {
+        result = gUpscaler->upscaleRgba(
+            static_cast<const uint8_t*>(inPixels),
+            inW,
+            inH,
+            static_cast<uint8_t*>(outPixels),
+            256, // tileSize
+            16,  // pad
+            progressCb,
+            gCancelFlag
+        );
+        if (result == 0) {
+            topaz::applyTopazPolish(static_cast<uint8_t*>(outPixels), inW * 4, inH * 4, polishStrength);
+        }
+    }
 
     AndroidBitmap_unlockPixels(env, outputBitmap);
     AndroidBitmap_unlockPixels(env, inputBitmap);
+
+    return static_cast<jint>(result);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray inRgbaArray,
+    jint width,
+    jint height,
+    jbyteArray outRgbaArray,
+    jfloat polishStrength,
+    jint scale
+) {
+    if (!gUpscaler) {
+        LOGE("Upscaler not initialized");
+        return -1;
+    }
+
+    jbyte* inBytes = env->GetByteArrayElements(inRgbaArray, nullptr);
+    jbyte* outBytes = env->GetByteArrayElements(outRgbaArray, nullptr);
+    if (!inBytes || !outBytes) {
+        if (inBytes) env->ReleaseByteArrayElements(inRgbaArray, inBytes, JNI_ABORT);
+        if (outBytes) env->ReleaseByteArrayElements(outRgbaArray, outBytes, JNI_ABORT);
+        return -1;
+    }
+
+    gCancelFlag.store(false, std::memory_order_relaxed);
+    int result = -1;
+
+    if (scale == 2) {
+        const int tmpW = width * 4;
+        const int tmpH = height * 4;
+        std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * tmpH * 4);
+        result = gUpscaler->upscaleRgba(
+            reinterpret_cast<const uint8_t*>(inBytes),
+            width,
+            height,
+            tmp4x.data(),
+            256,
+            16,
+            nullptr,
+            gCancelFlag
+        );
+        if (result == 0) {
+            topaz::applyTopazPolish(tmp4x.data(), tmpW, tmpH, polishStrength);
+            topaz::downsample2xRgba(tmp4x.data(), tmpW, tmpH, reinterpret_cast<uint8_t*>(outBytes));
+        }
+    } else {
+        result = gUpscaler->upscaleRgba(
+            reinterpret_cast<const uint8_t*>(inBytes),
+            width,
+            height,
+            reinterpret_cast<uint8_t*>(outBytes),
+            256,
+            16,
+            nullptr,
+            gCancelFlag
+        );
+        if (result == 0) {
+            topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(outBytes), width * 4, height * 4, polishStrength);
+        }
+    }
+
+    env->ReleaseByteArrayElements(inRgbaArray, inBytes, JNI_ABORT);
+    env->ReleaseByteArrayElements(outRgbaArray, outBytes, 0);
 
     return static_cast<jint>(result);
 }

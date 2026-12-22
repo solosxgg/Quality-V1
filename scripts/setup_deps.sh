@@ -31,11 +31,14 @@ rm -rf "$NCNN_DIR"
 mkdir -p "$NCNN_DIR"
 cp -a "$EXTRACTED_SUBDIR"/. "$NCNN_DIR"/
 
-echo "=== 2. Downloading realesr-animevideov3-x4 NCNN model files ==="
+echo "=== 2. Downloading Real-ESRGAN NCNN model files ==="
 REALESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
 REALESRGAN_ZIP="$TMP_DIR/realesrgan-ncnn-vulkan.zip"
 curl -fSL "$REALESRGAN_URL" -o "$REALESRGAN_ZIP"
-unzip -j -o "$REALESRGAN_ZIP" "models/realesr-animevideov3-x4.param" "models/realesr-animevideov3-x4.bin" -d "$MODELS_DIR"
+unzip -j -o "$REALESRGAN_ZIP" \
+    "models/realesr-animevideov3-x4.param" "models/realesr-animevideov3-x4.bin" \
+    "models/realesrgan-x4plus.param" "models/realesrgan-x4plus.bin" \
+    -d "$MODELS_DIR"
 
 echo "=== Done! ==="
 echo "ncnn installed at: $NCNN_DIR"

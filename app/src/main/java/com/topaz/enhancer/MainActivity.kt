@@ -1,9 +1,16 @@
 package com.topaz.enhancer
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -15,44 +22,59 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.topaz.enhancer.ui.components.BeforeAfterSlider
 import com.topaz.enhancer.ui.theme.TopazEnhancerTheme
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             TopazEnhancerTheme {
-                EnhancerApp()
+                TopazEnhancerApp()
             }
         }
     }
@@ -60,206 +82,354 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
-    val uiState by viewModel.uiState.collectAsState()
+fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
+    var selectedTab by remember { mutableIntStateOf(0) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val uiState by viewModel.uiState.collectAsState()
+    val selectedPreset by viewModel.selectedPreset.collectAsState()
+    val scale by viewModel.scale.collectAsState()
+    val polishStrength by viewModel.polishStrength.collectAsState()
+
+    val selectedVideoUri by viewModel.selectedVideoUri.collectAsState()
+    val videoMetadata by viewModel.videoMetadata.collectAsState()
+    val videoState by viewModel.videoState.collectAsState()
+
+    val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    ) { uri: Uri? ->
         if (uri != null) {
             viewModel.processImage(uri)
         }
     }
 
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.selectVideo(uri)
+        }
+    }
+
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.startVideoEnhancement()
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
+            CenterAlignedTopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                            imageVector = Icons.Default.AutoFixHigh,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Topaz AI Enhancer",
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Image, contentDescription = "Photo") },
+                    label = { Text("Photo") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.Movie, contentDescription = "Video") },
+                    label = { Text("Video") }
+                )
+            }
         }
-    ) { innerPadding ->
+    ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(padding)
+                .padding(16.dp)
         ) {
-            when (val state = uiState) {
-                is EnhancerUiState.Idle -> {
-                    IdleScreen(
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+            if (selectedTab == 0) {
+                PhotoTab(
+                    uiState = uiState,
+                    selectedPreset = selectedPreset,
+                    scale = scale,
+                    polishStrength = polishStrength,
+                    onSelectPreset = viewModel::selectPreset,
+                    onSelectScale = viewModel::setScale,
+                    onPolishChange = viewModel::setPolishStrength,
+                    onPickPhoto = {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onCancel = viewModel::cancelProcessing,
+                    onSave = viewModel::saveToGallery,
+                    onReset = viewModel::resetToIdle
+                )
+            } else {
+                VideoTab(
+                    selectedVideoUri = selectedVideoUri,
+                    metadata = videoMetadata,
+                    videoState = videoState,
+                    selectedPreset = selectedPreset,
+                    scale = scale,
+                    polishStrength = polishStrength,
+                    onSelectPreset = viewModel::selectPreset,
+                    onSelectScale = viewModel::setScale,
+                    onPolishChange = viewModel::setPolishStrength,
+                    onPickVideo = {
+                        videoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    onStartEnhance = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                viewModel.startVideoEnhancement()
+                            } else {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else {
+                            viewModel.startVideoEnhancement()
                         }
-                    )
-                }
-
-                is EnhancerUiState.Processing -> {
-                    ProcessingScreen(
-                        state = state,
-                        onCancel = { viewModel.cancelProcessing() }
-                    )
-                }
-
-                is EnhancerUiState.Result -> {
-                    ResultScreen(
-                        state = state,
-                        onSave = { viewModel.saveToGallery() },
-                        onNewPhoto = { viewModel.resetToIdle() }
-                    )
-                }
-
-                is EnhancerUiState.Error -> {
-                    ErrorScreen(
-                        message = state.message,
-                        onRetry = { viewModel.resetToIdle() }
-                    )
-                }
+                    },
+                    onCancel = viewModel::cancelVideoEnhancement,
+                    onSave = viewModel::saveVideoToGallery
+                )
             }
         }
     }
 }
 
 @Composable
-private fun IdleScreen(onPickPhoto: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Default.AddPhotoAlternate,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(72.dp)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Offline 4x AI Upscaling",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Powered by NCNN + Vulkan GPU with tiled 256×256 inference.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(28.dp))
-        Button(
-            onClick = onPickPhoto,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .fillMaxWidth(0.7f)
-                .height(52.dp)
-        ) {
-            Text("Select Photo", fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun ProcessingScreen(
-    state: EnhancerUiState.Processing,
-    onCancel: () -> Unit
+private fun EnhancementControlsCard(
+    selectedPreset: EnhancementPreset,
+    scale: Int,
+    polishStrength: Float,
+    onSelectPreset: (EnhancementPreset) -> Unit,
+    onSelectScale: (Int) -> Unit,
+    onPolishChange: (Float) -> Unit
 ) {
-    val seconds = state.elapsedMs / 1000.0
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
-        Text(
-            text = "Enhancing 4x...",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Engine: ${if (state.isVulkan) "Vulkan GPU (FP16)" else "CPU Fallback"} • ${String.format("%.1fs", seconds)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        LinearProgressIndicator(
-            progress = { state.progress / 100f },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "${state.progress}%",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(28.dp))
-        OutlinedButton(onClick = onCancel) {
-            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Cancel")
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "Preset",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EnhancementPreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = preset == selectedPreset,
+                        onClick = { onSelectPreset(preset) },
+                        label = { Text(preset.displayName, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Text(
+                text = selectedPreset.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Scale",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 4).forEach { s ->
+                        FilterChip(
+                            selected = scale == s,
+                            onClick = { onSelectScale(s) },
+                            label = { Text("${s}x") }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Topaz Polish (CAS + Micro-Contrast)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${(polishStrength * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = polishStrength,
+                onValueChange = onPolishChange,
+                valueRange = 0f..1f
+            )
         }
     }
 }
 
 @Composable
-private fun ResultScreen(
-    state: EnhancerUiState.Result,
+private fun PhotoTab(
+    uiState: EnhancerUiState,
+    selectedPreset: EnhancementPreset,
+    scale: Int,
+    polishStrength: Float,
+    onSelectPreset: (EnhancementPreset) -> Unit,
+    onSelectScale: (Int) -> Unit,
+    onPolishChange: (Float) -> Unit,
+    onPickPhoto: () -> Unit,
+    onCancel: () -> Unit,
     onSave: () -> Unit,
-    onNewPhoto: () -> Unit
+    onReset: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        BeforeAfterSlider(
-            beforeBitmap = state.beforeBitmap,
-            afterBitmap = state.afterBitmap,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        )
-
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp
-        ) {
+    when (uiState) {
+        is EnhancerUiState.Idle -> {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val secs = state.elapsedMs / 1000.0
+                EnhancementControlsCard(
+                    selectedPreset = selectedPreset,
+                    scale = scale,
+                    polishStrength = polishStrength,
+                    onSelectPreset = onSelectPreset,
+                    onSelectScale = onSelectScale,
+                    onPolishChange = onPolishChange
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 Text(
-                    text = "${state.afterBitmap.width}×${state.afterBitmap.height} • ${if (state.isVulkan) "Vulkan GPU" else "CPU"} • ${String.format("%.1fs", secs)}",
+                    text = "Offline AI Photo Upscaler",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Tiled NCNN-Vulkan inference + FidelityFX CAS Topaz polish. Zero cloud uploads.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = onPickPhoto,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Pick Photo to Enhance")
+                }
+            }
+        }
+
+        is EnhancerUiState.Processing -> {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Enhancing Photo (${uiState.progress}%)",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (uiState.isVulkan) "Backend: Vulkan GPU (FP16)" else "Backend: CPU Fallback",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = String.format(Locale.US, "Elapsed: %.1fs", uiState.elapsedMs / 1000f),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (state.savedMessage != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                LinearProgressIndicator(
+                    progress = { uiState.progress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                OutlinedButton(onClick = onCancel) {
+                    Icon(Icons.Default.Close, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Cancel")
+                }
+            }
+        }
+
+        is EnhancerUiState.Result -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                BeforeAfterSlider(
+                    beforeBitmap = uiState.beforeBitmap,
+                    afterBitmap = uiState.afterBitmap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%dx%d → %dx%d • %.1fs (%s)",
+                        uiState.beforeBitmap.width,
+                        uiState.beforeBitmap.height,
+                        uiState.afterBitmap.width,
+                        uiState.afterBitmap.height,
+                        uiState.elapsedMs / 1000f,
+                        if (uiState.isVulkan) "Vulkan GPU" else "CPU"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                uiState.savedMessage?.let { msg ->
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = state.savedMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -268,21 +438,37 @@ private fun ResultScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onNewPhoto,
+                        onClick = onReset,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text("New Photo")
                     }
                     Button(
                         onClick = onSave,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(Icons.Default.Save, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("Save to Gallery")
                     }
+                }
+            }
+        }
+
+        is EnhancerUiState.Error -> {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = uiState.message,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(onClick = onReset) {
+                    Text("Back")
                 }
             }
         }
@@ -290,32 +476,194 @@ private fun ResultScreen(
 }
 
 @Composable
-private fun ErrorScreen(
-    message: String,
-    onRetry: () -> Unit
+private fun VideoTab(
+    selectedVideoUri: Uri?,
+    metadata: VideoMetadata?,
+    videoState: VideoUpscaleState,
+    selectedPreset: EnhancementPreset,
+    scale: Int,
+    polishStrength: Float,
+    onSelectPreset: (EnhancementPreset) -> Unit,
+    onSelectScale: (Int) -> Unit,
+    onPolishChange: (Float) -> Unit,
+    onPickVideo: () -> Unit,
+    onStartEnhance: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Error",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.error,
-            fontWeight = FontWeight.Bold
+        EnhancementControlsCard(
+            selectedPreset = selectedPreset,
+            scale = scale,
+            polishStrength = polishStrength,
+            onSelectPreset = onSelectPreset,
+            onSelectScale = onSelectScale,
+            onPolishChange = onPolishChange
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        Button(onClick = onRetry) {
-            Text("Back")
+
+        Button(
+            onClick = onPickVideo,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = videoState !is VideoUpscaleState.Processing
+        ) {
+            Icon(Icons.Default.VideoLibrary, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (selectedVideoUri == null) "Pick Video" else "Change Video")
+        }
+
+        if (metadata != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "Video Info",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Resolution: %dx%d → %dx%d • %.1fs • %.1f fps (~%d frames)",
+                            metadata.width,
+                            metadata.height,
+                            metadata.width * scale,
+                            metadata.height * scale,
+                            metadata.durationMs / 1000f,
+                            metadata.fps,
+                            metadata.estimatedFrames
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        when (videoState) {
+            is VideoUpscaleState.Idle,
+            is VideoUpscaleState.Cancelled,
+            is VideoUpscaleState.Error -> {
+                if (videoState is VideoUpscaleState.Cancelled) {
+                    Text(
+                        text = videoState.message,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else if (videoState is VideoUpscaleState.Error) {
+                    Text(
+                        text = videoState.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                if (selectedVideoUri != null) {
+                    Button(
+                        onClick = onStartEnhance,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Enhance Video Offline")
+                    }
+                }
+            }
+
+            is VideoUpscaleState.Processing -> {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Frame ${videoState.currentFrame} / ${videoState.totalFrames}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Elapsed: %.1fs • ETA: %.1fs • %s",
+                                videoState.elapsedMs / 1000f,
+                                videoState.etaMs / 1000f,
+                                if (videoState.isVulkan) "Vulkan GPU" else "CPU"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        val progress = if (videoState.totalFrames > 0) {
+                            videoState.currentFrame.toFloat() / videoState.totalFrames.toFloat()
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = onCancel,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+
+            is VideoUpscaleState.Completed -> {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Completed %d frames in %.1fs",
+                        videoState.totalFrames,
+                        videoState.elapsedMs / 1000f
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setVideoURI(Uri.fromFile(File(videoState.outputPath)))
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                )
+
+                videoState.savedMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Button(
+                    onClick = onSave,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save Video to Gallery")
+                }
+            }
         }
     }
 }

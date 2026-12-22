@@ -11,6 +11,10 @@ import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.topaz.enhancer.native.NativeUpscaler
+import com.topaz.enhancer.video.VideoPipeline
+import com.topaz.enhancer.video.VideoUpscaleService
+import com.topaz.enhancer.video.VideoUpscaleStateHolder
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,7 +51,108 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<EnhancerUiState> = _uiState.asStateFlow()
 
     private var upscaleJob: Job? = null
-    private var modelInitialized = false
+    private var currentModelPath: String? = null
+
+    private val _selectedPreset = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP)
+    val selectedPreset: StateFlow<EnhancementPreset> = _selectedPreset.asStateFlow()
+
+    private val _scale = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultScale)
+    val scale: StateFlow<Int> = _scale.asStateFlow()
+
+    private val _polishStrength = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultPolishStrength)
+    val polishStrength: StateFlow<Float> = _polishStrength.asStateFlow()
+
+    private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
+    val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
+
+    private val _videoMetadata = MutableStateFlow<VideoMetadata?>(null)
+    val videoMetadata: StateFlow<VideoMetadata?> = _videoMetadata.asStateFlow()
+
+    val videoState: StateFlow<VideoUpscaleState> = VideoUpscaleStateHolder.state
+
+    fun selectPreset(preset: EnhancementPreset) {
+        _selectedPreset.value = preset
+        _scale.value = preset.defaultScale
+        _polishStrength.value = preset.defaultPolishStrength
+    }
+
+    fun setScale(newScale: Int) {
+        _scale.value = newScale
+    }
+
+    fun setPolishStrength(strength: Float) {
+        _polishStrength.value = strength.coerceIn(0f, 1f)
+    }
+
+    fun selectVideo(uri: Uri) {
+        _selectedVideoUri.value = uri
+        VideoUpscaleStateHolder.update(VideoUpscaleState.Idle)
+        viewModelScope.launch {
+            val meta = withContext(Dispatchers.IO) {
+                VideoPipeline(getApplication()).extractMetadata(uri)
+            }
+            _videoMetadata.value = meta
+        }
+    }
+
+    fun startVideoEnhancement() {
+        val uri = _selectedVideoUri.value ?: return
+        val preset = _selectedPreset.value
+        VideoUpscaleService.start(
+            context = getApplication(),
+            inputUri = uri,
+            modelAssetPath = preset.modelAssetPath,
+            scale = _scale.value,
+            polishStrength = _polishStrength.value
+        )
+    }
+
+    fun cancelVideoEnhancement() {
+        VideoUpscaleService.cancel(getApplication())
+    }
+
+    fun saveVideoToGallery() {
+        val current = videoState.value as? VideoUpscaleState.Completed ?: return
+        viewModelScope.launch {
+            val savedUri = withContext(Dispatchers.IO) {
+                saveVideoFileToMediaStore(File(current.outputPath))
+            }
+            VideoUpscaleStateHolder.update(
+                current.copy(
+                    savedMessage = if (savedUri != null) "Saved to Gallery (Movies/TopazAI)" else "Failed to save video"
+                )
+            )
+        }
+    }
+
+    private fun saveVideoFileToMediaStore(file: File): Uri? {
+        if (!file.exists()) return null
+        val resolver = getApplication<Application>().contentResolver
+        val filename = "TopazAI_${System.currentTimeMillis()}.mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/TopazAI")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (_: Exception) {
+            resolver.delete(uri, null, null)
+            null
+        }
+    }
 
     fun processImage(uri: Uri) {
         upscaleJob?.cancel()
@@ -73,14 +178,14 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            val modelPath = _selectedPreset.value.modelAssetPath
             val initOk = withContext(Dispatchers.Default) {
-                if (!modelInitialized) {
-                    modelInitialized = upscaler.nativeInit(
-                        context.assets,
-                        "models/realesr-animevideov3-x4"
-                    )
+                if (currentModelPath != modelPath) {
+                    upscaler.nativeRelease()
+                    val ok = upscaler.nativeInit(context.assets, modelPath)
+                    currentModelPath = if (ok) modelPath else null
                 }
-                modelInitialized
+                currentModelPath == modelPath
             }
 
             if (!initOk) {
@@ -109,14 +214,16 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
+            val targetScale = _scale.value
+            val polish = _polishStrength.value
             val outBitmap = Bitmap.createBitmap(
-                inputBitmap.width * 4,
-                inputBitmap.height * 4,
+                inputBitmap.width * targetScale,
+                inputBitmap.height * targetScale,
                 Bitmap.Config.ARGB_8888
             )
 
             val resultCode = withContext(Dispatchers.Default) {
-                upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap) { pct ->
+                upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap, polish, targetScale) { pct ->
                     val current = _uiState.value
                     if (current is EnhancerUiState.Processing) {
                         _uiState.value = current.copy(
