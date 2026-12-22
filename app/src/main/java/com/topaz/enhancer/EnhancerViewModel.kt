@@ -13,7 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.topaz.enhancer.native.NativeUpscaler
 import com.topaz.enhancer.video.VideoPipeline
 import com.topaz.enhancer.video.VideoUpscaleService
-import com.topaz.enhancer.video.VideoUpscaleStateHolder
+import com.topaz.enhancer.video.VideoJobStateHolder
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +36,7 @@ sealed interface EnhancerUiState {
     data class Result(
         val beforeBitmap: Bitmap,
         val afterBitmap: Bitmap,
+        val fullResFilePath: String? = null,
         val isVulkan: Boolean,
         val elapsedMs: Long,
         val savedMessage: String? = null
@@ -68,7 +69,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     private val _videoMetadata = MutableStateFlow<VideoMetadata?>(null)
     val videoMetadata: StateFlow<VideoMetadata?> = _videoMetadata.asStateFlow()
 
-    val videoState: StateFlow<VideoUpscaleState> = VideoUpscaleStateHolder.state
+    val videoState: StateFlow<VideoUpscaleState> = VideoJobStateHolder.state
 
     fun selectPreset(preset: EnhancementPreset) {
         _selectedPreset.value = preset
@@ -86,7 +87,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
     fun selectVideo(uri: Uri) {
         _selectedVideoUri.value = uri
-        VideoUpscaleStateHolder.update(VideoUpscaleState.Idle)
+        VideoJobStateHolder.update(VideoUpscaleState.Idle)
         viewModelScope.launch {
             val meta = withContext(Dispatchers.IO) {
                 VideoPipeline(getApplication()).extractMetadata(uri)
@@ -117,7 +118,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             val savedUri = withContext(Dispatchers.IO) {
                 saveVideoFileToMediaStore(File(current.outputPath))
             }
-            VideoUpscaleStateHolder.update(
+            VideoJobStateHolder.update(
                 current.copy(
                     savedMessage = if (savedUri != null) "Saved to Gallery (Movies/TopazAI)" else "Failed to save video"
                 )
@@ -222,14 +223,20 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 Bitmap.Config.ARGB_8888
             )
 
+            var lastProgressEmitMs = 0L
             val resultCode = withContext(Dispatchers.Default) {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap, polish, targetScale) { pct ->
-                    val current = _uiState.value
-                    if (current is EnhancerUiState.Processing) {
-                        _uiState.value = current.copy(
-                            progress = pct,
-                            elapsedMs = System.currentTimeMillis() - startTime
-                        )
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgressEmitMs >= 200L || pct >= 100) {
+                        lastProgressEmitMs = now
+                        val current = _uiState.value
+                        if (current is EnhancerUiState.Processing) {
+                            _uiState.value = current.copy(
+                                progress = pct,
+                                elapsedMs = now - startTime
+                            )
+                        }
                     }
                 }
             }
@@ -239,9 +246,21 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
             when (resultCode) {
                 NativeUpscaler.RESULT_SUCCESS -> {
+                    val (previewBefore, previewAfter, fullResPath) = withContext(Dispatchers.IO) {
+                        val tempFile = File(context.cacheDir, "topaz_fullres_${System.currentTimeMillis()}.png")
+                        tempFile.outputStream().use { out ->
+                            outBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                        val beforePreview = downsampleForPreview(inputBitmap, 2048)
+                        val afterPreview = downsampleForPreview(outBitmap, 2048)
+                        if (beforePreview !== inputBitmap) inputBitmap.recycle()
+                        if (afterPreview !== outBitmap) outBitmap.recycle()
+                        Triple(beforePreview, afterPreview, tempFile.absolutePath)
+                    }
                     _uiState.value = EnhancerUiState.Result(
-                        beforeBitmap = inputBitmap,
-                        afterBitmap = outBitmap,
+                        beforeBitmap = previewBefore,
+                        afterBitmap = previewAfter,
+                        fullResFilePath = fullResPath,
                         isVulkan = isVulkan,
                         elapsedMs = totalMs
                     )
@@ -268,15 +287,59 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = EnhancerUiState.Idle
     }
 
+    private fun downsampleForPreview(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = maxOf(w, h)
+        if (longest <= maxEdge) return bitmap
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val newW = (w * ratio).toInt().coerceAtLeast(1)
+        val newH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    }
+
     fun saveToGallery() {
         val current = _uiState.value as? EnhancerUiState.Result ?: return
         viewModelScope.launch {
             val savedPath = withContext(Dispatchers.IO) {
-                saveBitmapToMediaStore(current.afterBitmap)
+                val fullResFile = current.fullResFilePath?.let { File(it) }?.takeIf { it.exists() }
+                if (fullResFile != null) {
+                    saveImageFileToMediaStore(fullResFile)
+                } else {
+                    saveBitmapToMediaStore(current.afterBitmap)
+                }
             }
             _uiState.value = current.copy(
                 savedMessage = if (savedPath != null) "Saved to Gallery" else "Failed to save image"
             )
+        }
+    }
+
+    private fun saveImageFileToMediaStore(file: File): Uri? {
+        val resolver = getApplication<Application>().contentResolver
+        val filename = "TopazAI_${System.currentTimeMillis()}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TopazAI")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (_: Exception) {
+            resolver.delete(uri, null, null)
+            null
         }
     }
 

@@ -36,7 +36,7 @@ bool Upscaler::init(AAssetManager* assetManager, const std::string& modelBasePat
     net_.opt.use_fp16_packed = true;
     net_.opt.use_fp16_storage = true;
     net_.opt.use_fp16_arithmetic = true;
-    net_.opt.num_threads = 4;
+    net_.opt.num_threads = std::max(1, ncnn::get_cpu_count() - 2);
 
     std::string paramPath = modelBasePath + ".param";
     std::string binPath = modelBasePath + ".bin";

@@ -176,7 +176,8 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
     jint height,
     jbyteArray outRgbaArray,
     jfloat polishStrength,
-    jint scale
+    jint scale,
+    jobject progressCallback
 ) {
     if (!gUpscaler) {
         LOGE("Upscaler not initialized");
@@ -191,8 +192,21 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
         return -1;
     }
 
+    jmethodID onProgressMethod = nullptr;
+    if (progressCallback != nullptr) {
+        jclass cbClass = env->GetObjectClass(progressCallback);
+        onProgressMethod = env->GetMethodID(cbClass, "onProgress", "(I)V");
+        env->DeleteLocalRef(cbClass);
+    }
+
     gCancelFlag.store(false, std::memory_order_relaxed);
     int result = -1;
+
+    auto progressCb = [&](int percent) {
+        if (progressCallback != nullptr && onProgressMethod != nullptr) {
+            env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
+        }
+    };
 
     if (scale == 2) {
         const int tmpW = width * 4;
@@ -205,7 +219,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
             tmp4x.data(),
             256,
             16,
-            nullptr,
+            progressCb,
             gCancelFlag
         );
         if (result == 0) {
@@ -220,7 +234,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
             reinterpret_cast<uint8_t*>(outBytes),
             256,
             16,
-            nullptr,
+            progressCb,
             gCancelFlag
         );
         if (result == 0) {

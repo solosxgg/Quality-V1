@@ -577,44 +577,10 @@ private fun VideoTab(
             }
 
             is VideoUpscaleState.Processing -> {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Frame ${videoState.currentFrame} / ${videoState.totalFrames}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "Elapsed: %.1fs • ETA: %.1fs • %s",
-                                videoState.elapsedMs / 1000f,
-                                videoState.etaMs / 1000f,
-                                if (videoState.isVulkan) "Vulkan GPU" else "CPU"
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        val progress = if (videoState.totalFrames > 0) {
-                            videoState.currentFrame.toFloat() / videoState.totalFrames.toFloat()
-                        } else 0f
-                        LinearProgressIndicator(
-                            progress = { progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = onCancel,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Cancel")
-                        }
-                    }
-                }
+                VideoProgressCard(
+                    videoState = videoState,
+                    onCancel = onCancel
+                )
             }
 
             is VideoUpscaleState.Completed -> {
@@ -663,6 +629,93 @@ private fun VideoTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Save Video to Gallery")
                 }
+            }
+        }
+    }
+}
+
+private fun formatElapsed(ms: Long): String {
+    val sec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = sec / 60L
+    val remSec = sec % 60L
+    return String.format(Locale.US, "%02d:%02d", mins, remSec)
+}
+
+private fun formatEtaText(etaMs: Long): String {
+    if (etaMs < 0L) return "Calculating..."
+    val totalSec = (etaMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hours > 0 -> "~${hours}h ${mins}m left"
+        mins > 0 -> "~${mins}m ${secs}s left"
+        else -> "~${secs}s left"
+    }
+}
+
+@Composable
+private fun VideoProgressCard(
+    videoState: VideoUpscaleState.Processing,
+    onCancel: () -> Unit
+) {
+    val pct = (videoState.overallFraction * 100).toInt().coerceIn(0, 100)
+    val displayFrame = videoState.currentFrame.coerceAtLeast(1).coerceAtMost(videoState.totalFrames.coerceAtLeast(1))
+    val etaText = formatEtaText(videoState.etaMs)
+    val speedText = if (videoState.secPerFrame > 0f) {
+        String.format(Locale.US, "%.1f s/frame", videoState.secPerFrame)
+    } else {
+        "— s/frame"
+    }
+    val backendText = if (videoState.isVulkan) "Vulkan GPU" else "CPU"
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Enhancing Video • $pct%",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Frame $displayFrame / ${videoState.totalFrames} • $etaText",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Elapsed: ${formatElapsed(videoState.elapsedMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Speed: $speedText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Backend: $backendText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            LinearProgressIndicator(
+                progress = { videoState.overallFraction.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Close, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Cancel")
             }
         }
     }

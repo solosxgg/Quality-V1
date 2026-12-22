@@ -35,7 +35,13 @@ class VideoPipeline(private val context: Context) {
             val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
                 ?: extractFpsFromExtractor(uri)
                 ?: 30f
-            val estimatedFrames = max(1, ((durationMs / 1000.0) * fps).toInt())
+            val frameCountMeta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+            val estimatedFrames = if (frameCountMeta != null && frameCountMeta > 0) {
+                frameCountMeta
+            } else {
+                val durationUs = durationMs * 1000L
+                max(1, ((durationUs / 1_000_000.0) * fps).toInt())
+            }
             VideoMetadata(width, height, durationMs, fps, estimatedFrames)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to extract video metadata", e)
@@ -56,7 +62,15 @@ class VideoPipeline(private val context: Context) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                    return format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
+                    return try {
+                        format.getFloat(MediaFormat.KEY_FRAME_RATE)
+                    } catch (_: Exception) {
+                        try {
+                            format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
                 }
             }
             null
@@ -81,8 +95,9 @@ class VideoPipeline(private val context: Context) {
         scale: Int,
         polishStrength: Float,
         cancelFlag: AtomicBoolean,
-        onProgress: (currentFrame: Int, totalFrames: Int, isVulkan: Boolean) -> Unit
+        onProgress: (completedFrames: Int, totalFrames: Int, currentTileProgress: Int, isVulkan: Boolean) -> Unit
     ): Int {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
         val metadata = extractMetadata(inputUri) ?: return -1
         val totalFrames = metadata.estimatedFrames
 
@@ -227,7 +242,9 @@ class VideoPipeline(private val context: Context) {
                                 outRgba,
                                 polishStrength,
                                 scale
-                            )
+                            ) { tilePct ->
+                                onProgress(frameCount, max(frameCount + 1, totalFrames), tilePct, isVulkan)
+                            }
                             if (res == 1) return 1
                             if (res != 0) return -1
 
@@ -248,7 +265,7 @@ class VideoPipeline(private val context: Context) {
                             }
 
                             frameCount++
-                            onProgress(frameCount, max(frameCount, totalFrames), isVulkan)
+                            onProgress(frameCount, max(frameCount, totalFrames), 0, isVulkan)
                         } else {
                             decoder.releaseOutputBuffer(outIdx, false)
                         }

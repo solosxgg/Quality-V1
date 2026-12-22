@@ -37,6 +37,7 @@ class NativeUpscaler {
         height: Int,
         outRgba: ByteArray,
         polishStrength: Float,
-        scale: Int
+        scale: Int,
+        progressCallback: ProgressCallback? = null
     ): Int
 }

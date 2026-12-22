@@ -43,8 +43,11 @@ sealed interface VideoUpscaleState {
     data class Processing(
         val currentFrame: Int,
         val totalFrames: Int,
+        val currentTileProgress: Int = 0,
+        val overallFraction: Float = 0f,
         val elapsedMs: Long,
         val etaMs: Long,
+        val secPerFrame: Float = 0f,
         val isVulkan: Boolean
     ) : VideoUpscaleState
     data class Completed(

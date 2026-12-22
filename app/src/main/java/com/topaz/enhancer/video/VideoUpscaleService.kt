@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +28,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-object VideoUpscaleStateHolder {
+object VideoJobStateHolder {
     private val _state = MutableStateFlow<VideoUpscaleState>(VideoUpscaleState.Idle)
     val state: StateFlow<VideoUpscaleState> = _state.asStateFlow()
 
@@ -93,7 +95,7 @@ class VideoUpscaleService : Service() {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 cancelFlag.set(true)
-                VideoUpscaleStateHolder.update(VideoUpscaleState.Cancelled())
+                VideoJobStateHolder.update(VideoUpscaleState.Cancelled())
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -106,7 +108,13 @@ class VideoUpscaleService : Service() {
                 val polishStrength = intent.getFloatExtra(EXTRA_POLISH_STRENGTH, 0.7f)
                 val inputUri = Uri.parse(uriStr)
 
-                val notification = buildNotification("Preparing video enhancer...", 0, 100, indeterminate = true)
+                val notification = buildNotification(
+                    title = "Enhancing Video • 0%",
+                    contentText = "Preparing video enhancer...",
+                    progress = 0,
+                    max = 1000,
+                    indeterminate = true
+                )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(
                         NOTIFICATION_ID,
@@ -126,6 +134,23 @@ class VideoUpscaleService : Service() {
                     val pipeline = VideoPipeline(applicationContext)
 
                     var lastFrames = 0
+                    var lastFrameTimeMs = startTime
+                    val recentFrameSec = ArrayDeque<Double>(5)
+                    var lastUiEmitMs = 0L
+                    var lastNotifyMs = 0L
+
+                    val tickerJob = launch {
+                        while (isActive) {
+                            delay(1000)
+                            val current = VideoJobStateHolder.state.value
+                            if (current is VideoUpscaleState.Processing) {
+                                VideoJobStateHolder.update(
+                                    current.copy(elapsedMs = System.currentTimeMillis() - startTime)
+                                )
+                            }
+                        }
+                    }
+
                     val result = pipeline.upscaleVideo(
                         inputUri = inputUri,
                         outputFile = outFile,
@@ -133,38 +158,73 @@ class VideoUpscaleService : Service() {
                         scale = scale,
                         polishStrength = polishStrength,
                         cancelFlag = cancelFlag
-                    ) { currentFrame, totalFrames, isVulkan ->
-                        lastFrames = currentFrame
-                        val elapsed = System.currentTimeMillis() - startTime
-                        val avgPerFrame = if (currentFrame > 0) elapsed.toDouble() / currentFrame else 0.0
-                        val remaining = (totalFrames - currentFrame).coerceAtLeast(0)
-                        val etaMs = (avgPerFrame * remaining).toLong()
+                    ) { completedFrames, totalFrames, currentTileProgress, isVulkan ->
+                        val now = System.currentTimeMillis()
+                        if (completedFrames > lastFrames) {
+                            val frameDurationSec = ((now - lastFrameTimeMs).coerceAtLeast(1L)) / 1000.0
+                            lastFrameTimeMs = now
+                            if (recentFrameSec.size >= 5) recentFrameSec.removeFirst()
+                            recentFrameSec.addLast(frameDurationSec)
+                            lastFrames = completedFrames
+                        }
 
-                        VideoUpscaleStateHolder.update(
-                            VideoUpscaleState.Processing(
-                                currentFrame = currentFrame,
-                                totalFrames = totalFrames,
-                                elapsedMs = elapsed,
-                                etaMs = etaMs,
-                                isVulkan = isVulkan
-                            )
-                        )
+                        val elapsed = now - startTime
+                        val avgSecPerFrame = if (recentFrameSec.isNotEmpty()) {
+                            recentFrameSec.average()
+                        } else {
+                            0.0
+                        }
+                        val remainingFrames = (totalFrames - completedFrames).coerceAtLeast(0)
+                        val etaMs = if (completedFrames >= 1 && avgSecPerFrame > 0.0) {
+                            (avgSecPerFrame * remainingFrames * 1000.0).toLong()
+                        } else {
+                            -1L
+                        }
+                        val overallFraction = if (totalFrames > 0) {
+                            ((completedFrames + currentTileProgress / 100f) / totalFrames.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
 
-                        val nm = getSystemService(NotificationManager::class.java)
-                        nm.notify(
-                            NOTIFICATION_ID,
-                            buildNotification(
-                                "Frame $currentFrame / $totalFrames",
-                                currentFrame,
-                                totalFrames,
-                                indeterminate = false
+                        if (now - lastUiEmitMs >= 200L || completedFrames == totalFrames) {
+                            lastUiEmitMs = now
+                            VideoJobStateHolder.update(
+                                VideoUpscaleState.Processing(
+                                    currentFrame = completedFrames,
+                                    totalFrames = totalFrames,
+                                    currentTileProgress = currentTileProgress,
+                                    overallFraction = overallFraction,
+                                    elapsedMs = elapsed,
+                                    etaMs = etaMs,
+                                    secPerFrame = avgSecPerFrame.toFloat(),
+                                    isVulkan = isVulkan
+                                )
                             )
-                        )
+                        }
+
+                        if (now - lastNotifyMs >= 1000L || completedFrames == totalFrames) {
+                            lastNotifyMs = now
+                            val pct = (overallFraction * 100).toInt().coerceIn(0, 100)
+                            val displayFrame = completedFrames.coerceAtLeast(1).coerceAtMost(totalFrames)
+                            val etaText = if (etaMs < 0L) "Calculating..." else "~${formatEta(etaMs)} left"
+                            val nm = getSystemService(NotificationManager::class.java)
+                            nm.notify(
+                                NOTIFICATION_ID,
+                                buildNotification(
+                                    title = "Enhancing Video • $pct%",
+                                    contentText = "Frame $displayFrame / $totalFrames • $etaText",
+                                    progress = (overallFraction * 1000).toInt().coerceIn(0, 1000),
+                                    max = 1000,
+                                    indeterminate = false
+                                )
+                            )
+                        }
                     }
 
+                    tickerJob.cancel()
                     val totalElapsed = System.currentTimeMillis() - startTime
                     when (result) {
-                        0 -> VideoUpscaleStateHolder.update(
+                        0 -> VideoJobStateHolder.update(
                             VideoUpscaleState.Completed(
                                 outputPath = outFile.absolutePath,
                                 totalFrames = lastFrames,
@@ -173,11 +233,11 @@ class VideoUpscaleService : Service() {
                         )
                         1 -> {
                             outFile.delete()
-                            VideoUpscaleStateHolder.update(VideoUpscaleState.Cancelled())
+                            VideoJobStateHolder.update(VideoUpscaleState.Cancelled())
                         }
                         else -> {
                             outFile.delete()
-                            VideoUpscaleStateHolder.update(
+                            VideoJobStateHolder.update(
                                 VideoUpscaleState.Error("Video enhancement failed. Ensure models are installed and video format is supported.")
                             )
                         }
@@ -211,7 +271,20 @@ class VideoUpscaleService : Service() {
         }
     }
 
+    private fun formatEta(etaMs: Long): String {
+        val totalSec = (etaMs / 1000L).coerceAtLeast(0L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return when {
+            hours > 0 -> "${hours}h ${mins}m"
+            mins > 0 -> "${mins}m ${secs}s"
+            else -> "${secs}s"
+        }
+    }
+
     private fun buildNotification(
+        title: String,
         contentText: String,
         progress: Int,
         max: Int,
@@ -232,10 +305,12 @@ class VideoUpscaleService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Topaz AI Video Enhancer")
+            .setContentTitle(title)
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setContentIntent(openIntent)
             .setProgress(max, progress, indeterminate)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelIntent)
