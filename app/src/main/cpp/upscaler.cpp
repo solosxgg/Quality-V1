@@ -185,4 +185,76 @@ int Upscaler::upscaleRgba(
     return 0;
 }
 
+int Upscaler::upscaleScaledRgba(
+    const uint8_t* inRgba,
+    int width,
+    int height,
+    uint8_t* outRgba,
+    int scale,
+    const TopazParams& params,
+    int tileSize,
+    int pad,
+    const std::function<void(int)>& onProgress,
+    std::atomic<bool>& cancelFlag
+) {
+    if (!inRgba || !outRgba || width <= 0 || height <= 0) {
+        return -1;
+    }
+
+    if (scale == 1) {
+        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+        std::memcpy(outRgba, inRgba, bytes);
+        if (!params.isNoOp()) {
+            applyTopazPolish(outRgba, width, height, params, inRgba, width, height);
+        }
+        if (onProgress) {
+            onProgress(100);
+        }
+        return 0;
+    }
+
+    if (!initialized_) {
+        LOGE("Upscaler not initialized");
+        return -1;
+    }
+
+    if (scale == 2) {
+        const int tmpW = width * kScale;
+        const int tmpH = height * kScale;
+        std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * static_cast<size_t>(tmpH) * 4);
+        const int res = upscaleRgba(
+            inRgba,
+            width,
+            height,
+            tmp4x.data(),
+            tileSize,
+            pad,
+            onProgress,
+            cancelFlag
+        );
+        if (res == 0) {
+            downsample2xRgba(tmp4x.data(), tmpW, tmpH, outRgba);
+            if (!params.isNoOp()) {
+                applyTopazPolish(outRgba, width * 2, height * 2, params, inRgba, width, height);
+            }
+        }
+        return res;
+    }
+
+    const int res = upscaleRgba(
+        inRgba,
+        width,
+        height,
+        outRgba,
+        tileSize,
+        pad,
+        onProgress,
+        cancelFlag
+    );
+    if (res == 0 && !params.isNoOp()) {
+        applyTopazPolish(outRgba, width * kScale, height * kScale, params, inRgba, width, height);
+    }
+    return res;
+}
+
 } // namespace topaz

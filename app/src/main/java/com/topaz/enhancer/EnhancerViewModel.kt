@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,6 +24,8 @@ import com.topaz.enhancer.video.VideoPipeline
 import com.topaz.enhancer.video.VideoUpscaleService
 import java.io.File
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +54,8 @@ sealed interface EnhancerUiState {
         val elapsedMs: Long,
         val savedMessage: String? = null,
         val scaleUsed: Int = 4,
-        val facesRestored: Int = 0
+        val facesRestored: Int = 0,
+        val autopilotBadge: String? = null
     ) : EnhancerUiState
 
     data class Error(val message: String) : EnhancerUiState
@@ -62,6 +66,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     private val upscaler = NativeUpscaler()
     private val modelManager = ModelManager(application)
     private val faceRecoveryPipeline = FaceRecoveryPipeline()
+    private val presetRepository = PresetRepository(application)
 
     private val _uiState = MutableStateFlow<EnhancerUiState>(EnhancerUiState.Idle)
     val uiState: StateFlow<EnhancerUiState> = _uiState.asStateFlow()
@@ -72,53 +77,48 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     val showModelsSheet: StateFlow<Boolean> = _showModelsSheet.asStateFlow()
 
     private var upscaleJob: Job? = null
+    private var videoAutopilotJob: Job? = null
+    private var videoFramePreviewJob: Job? = null
     private var currentModelPath: String? = null
 
-    private val _selectedPreset = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP)
-    val selectedPreset: StateFlow<EnhancementPreset> = _selectedPreset.asStateFlow()
+    private val _photoSettings = MutableStateFlow(presetRepository.loadPhotoSettings())
+    val photoSettings: StateFlow<PhotoStudioSettings> = _photoSettings.asStateFlow()
 
-    private val _scale = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultScale)
-    val scale: StateFlow<Int> = _scale.asStateFlow()
+    private val _videoSettings = MutableStateFlow(presetRepository.loadVideoSettings())
+    val videoSettings: StateFlow<VideoStudioSettings> = _videoSettings.asStateFlow()
 
-    private val _videoScale = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultScale)
-    val videoScale: StateFlow<Int> = _videoScale.asStateFlow()
+    private val _customPresets = MutableStateFlow(presetRepository.loadCustomPresets())
+    val customPresets: StateFlow<List<CustomPreset>> = _customPresets.asStateFlow()
 
-    private val _enableRife = MutableStateFlow(false)
-    val enableRife: StateFlow<Boolean> = _enableRife.asStateFlow()
+    private val _photoAutopilotBadge = MutableStateFlow<String?>(
+        if (_photoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+            "Autopilot armed — photo will be analyzed automatically on selection"
+        } else {
+            null
+        }
+    )
+    val photoAutopilotBadge: StateFlow<String?> = _photoAutopilotBadge.asStateFlow()
 
-    private val _sceneCutGuard = MutableStateFlow(true)
-    val sceneCutGuard: StateFlow<Boolean> = _sceneCutGuard.asStateFlow()
+    private val _videoAutopilotBadge = MutableStateFlow<String?>(
+        if (_videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+            "Autopilot armed — pick a video to auto-configure settings"
+        } else {
+            null
+        }
+    )
+    val videoAutopilotBadge: StateFlow<String?> = _videoAutopilotBadge.asStateFlow()
 
-    private val _polishStrength = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultPolishStrength)
-    val polishStrength: StateFlow<Float> = _polishStrength.asStateFlow()
+    private val _isVideoAutopilotRunning = MutableStateFlow(false)
+    val isVideoAutopilotRunning: StateFlow<Boolean> = _isVideoAutopilotRunning.asStateFlow()
 
-    private val _enableFaceRecovery = MutableStateFlow(false)
-    val enableFaceRecovery: StateFlow<Boolean> = _enableFaceRecovery.asStateFlow()
-
-    private val _faceStrength = MutableStateFlow(0.75f)
-    val faceStrength: StateFlow<Float> = _faceStrength.asStateFlow()
-
-    // Phase 6: Pro Export Settings, Video Face Recovery, Thermal Guard & Batch Queue
-    private val _videoCodec = MutableStateFlow(VideoCodecOption.H264)
-    val videoCodec: StateFlow<VideoCodecOption> = _videoCodec.asStateFlow()
+    private val _studioNotice = MutableStateFlow<String?>(null)
+    val studioNotice: StateFlow<String?> = _studioNotice.asStateFlow()
 
     private val _isHevcSupported = MutableStateFlow(true)
     val isHevcSupported: StateFlow<Boolean> = _isHevcSupported.asStateFlow()
 
     private val _hevcFallbackNotice = MutableStateFlow<String?>(null)
     val hevcFallbackNotice: StateFlow<String?> = _hevcFallbackNotice.asStateFlow()
-
-    private val _bitrateTier = MutableStateFlow(BitrateTier.HIGH)
-    val bitrateTier: StateFlow<BitrateTier> = _bitrateTier.asStateFlow()
-
-    private val _enableVideoFaceRecovery = MutableStateFlow(false)
-    val enableVideoFaceRecovery: StateFlow<Boolean> = _enableVideoFaceRecovery.asStateFlow()
-
-    private val _videoFaceStrength = MutableStateFlow(0.70f)
-    val videoFaceStrength: StateFlow<Float> = _videoFaceStrength.asStateFlow()
-
-    private val _thermalAutoPause = MutableStateFlow(true)
-    val thermalAutoPause: StateFlow<Boolean> = _thermalAutoPause.asStateFlow()
 
     private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
     val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
@@ -132,6 +132,9 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     private val _projectedExportPlan = MutableStateFlow<ResolvedEncoderPlan?>(null)
     val projectedExportPlan: StateFlow<ResolvedEncoderPlan?> = _projectedExportPlan.asStateFlow()
 
+    private val _videoFramePreviewState = MutableStateFlow<VideoFramePreviewState>(VideoFramePreviewState.Idle)
+    val videoFramePreviewState: StateFlow<VideoFramePreviewState> = _videoFramePreviewState.asStateFlow()
+
     private val _previewQueueItemId = MutableStateFlow<String?>(null)
     val previewQueueItemId: StateFlow<String?> = _previewQueueItemId.asStateFlow()
 
@@ -141,87 +144,600 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     init {
         VideoJobStateHolder.init(application)
         viewModelScope.launch(Dispatchers.IO) {
-            _isHevcSupported.value = VideoEncoderHelper.isHevcHardwareSupported()
+            val hevcOk = VideoEncoderHelper.isHevcHardwareSupported()
+            _isHevcSupported.value = hevcOk
+            if (!hevcOk && _videoSettings.value.codec == VideoCodecOption.H265) {
+                updateVideoSettings { it.copy(codec = VideoCodecOption.H264) }
+                _hevcFallbackNotice.value = "HEVC hardware encoder unavailable on this device — fell back to H.264"
+            }
         }
     }
 
-    fun selectPreset(preset: EnhancementPreset) {
-        _selectedPreset.value = preset
-        _scale.value = preset.defaultScale
-        if (_videoScale.value != 1) {
-            _videoScale.value = preset.defaultScale
+    private fun updatePhotoSettings(transform: (PhotoStudioSettings) -> PhotoStudioSettings) {
+        val next = transform(_photoSettings.value)
+        _photoSettings.value = next
+        presetRepository.savePhotoSettings(next)
+    }
+
+    private fun updateVideoSettings(transform: (VideoStudioSettings) -> VideoStudioSettings) {
+        val next = transform(_videoSettings.value)
+        _videoSettings.value = next
+        presetRepository.saveVideoSettings(next)
+    }
+
+    fun clearStudioNotice() {
+        _studioNotice.value = null
+    }
+
+    fun notifyPresetJsonCopied(presetName: String? = null) {
+        val msg = if (presetName.isNullOrBlank()) {
+            "Copied settings JSON to clipboard"
+        } else {
+            "Copied \"$presetName\" JSON to clipboard"
         }
-        _polishStrength.value = preset.defaultPolishStrength
+        showTransientNotice(msg)
+    }
+
+    private fun showTransientNotice(message: String) {
+        _studioNotice.value = message
+    }
+
+    // --- Photo Studio Actions ---
+
+    fun selectPhotoPreset(preset: EnhancementPreset) {
+        updatePhotoSettings {
+            it.copy(
+                preset = preset,
+                modelAssetPath = preset.modelAssetPath,
+                scale = preset.defaultScale,
+                topazParams = preset.defaultParams,
+                enableFaceRecovery = preset.defaultFaceRecovery,
+                faceStrength = preset.defaultFaceStrength,
+                activeCustomPresetId = null
+            )
+        }
+        _photoAutopilotBadge.value = if (preset == EnhancementPreset.AUTOPILOT) {
+            "Autopilot armed — photo will be analyzed automatically on selection"
+        } else {
+            null
+        }
+    }
+
+    fun selectPhotoCustomPreset(custom: CustomPreset) {
+        val safeScale = if (custom.scale == 1) 2 else custom.scale
+        updatePhotoSettings {
+            it.copy(
+                preset = EnhancementPreset.PROTEUS,
+                modelAssetPath = custom.modelAssetPath,
+                scale = safeScale,
+                topazParams = custom.topazParams.clamped(),
+                enableFaceRecovery = custom.enableFaceRecovery,
+                faceStrength = custom.faceStrength.coerceIn(0f, 1f),
+                activeCustomPresetId = custom.id
+            )
+        }
+        _photoAutopilotBadge.value = null
+    }
+
+    fun setPhotoScale(newScale: Int) {
+        val safe = if (newScale == 2 || newScale == 4) newScale else 4
+        updatePhotoSettings { it.copy(scale = safe) }
+    }
+
+    fun updatePhotoTopazParams(transform: (TopazParams) -> TopazParams) {
+        updatePhotoSettings { it.copy(topazParams = transform(it.topazParams).clamped()) }
+    }
+
+    fun resetPhotoParamsToPreset() {
+        val cur = _photoSettings.value
+        val custom = cur.activeCustomPresetId?.let { id -> _customPresets.value.firstOrNull { it.id == id } }
+        if (custom != null) {
+            selectPhotoCustomPreset(custom)
+        } else {
+            selectPhotoPreset(cur.preset)
+        }
+        showTransientNotice("Reset Photo parameters to preset defaults")
+    }
+
+    fun setPhotoEnableFaceRecovery(enabled: Boolean) {
+        if (enabled && !modelManager.isGfpganInstalled()) {
+            updatePhotoSettings { it.copy(enableFaceRecovery = true) }
+            _showModelsSheet.value = true
+        } else {
+            updatePhotoSettings { it.copy(enableFaceRecovery = enabled) }
+        }
+    }
+
+    fun setPhotoFaceStrength(strength: Float) {
+        updatePhotoSettings { it.copy(faceStrength = strength.coerceIn(0f, 1f)) }
+    }
+
+    fun copyPhotoSettingsToVideo() {
+        val ps = _photoSettings.value
+        updateVideoSettings { vs ->
+            vs.copy(
+                preset = ps.preset,
+                modelAssetPath = ps.modelAssetPath,
+                scale = ps.scale,
+                topazParams = ps.topazParams,
+                enableFaceRecovery = ps.enableFaceRecovery,
+                faceStrength = ps.faceStrength,
+                activeCustomPresetId = ps.activeCustomPresetId
+            )
+        }
+        _videoAutopilotBadge.value = _photoAutopilotBadge.value
+        recomputeProjectedExportPlan()
+        showTransientNotice("Copied Photo settings to Video tab")
+    }
+
+    // --- Video Studio Actions ---
+
+    fun selectVideoPreset(preset: EnhancementPreset) {
+        if (preset == EnhancementPreset.AUTOPILOT) {
+            updateVideoSettings {
+                it.copy(
+                    preset = EnhancementPreset.AUTOPILOT,
+                    activeCustomPresetId = null
+                )
+            }
+            val uri = _selectedVideoUri.value
+            if (uri != null) {
+                runVideoAutopilot(uri)
+            } else {
+                _videoAutopilotBadge.value = "Autopilot armed — pick a video to auto-configure settings"
+            }
+            return
+        }
+
+        videoAutopilotJob?.cancel()
+        _isVideoAutopilotRunning.value = false
+        _videoAutopilotBadge.value = null
+        updateVideoSettings { vs ->
+            val nextScale = if (vs.scale == 1 && vs.enableRife) 1 else preset.defaultScale
+            vs.copy(
+                preset = preset,
+                modelAssetPath = preset.modelAssetPath,
+                scale = nextScale,
+                topazParams = preset.defaultParams,
+                enableFaceRecovery = preset.defaultFaceRecovery,
+                faceStrength = preset.defaultFaceStrength,
+                activeCustomPresetId = null
+            )
+        }
         recomputeProjectedExportPlan()
     }
 
-    fun setScale(newScale: Int) {
-        _scale.value = newScale
+    fun selectVideoCustomPreset(custom: CustomPreset) {
+        videoAutopilotJob?.cancel()
+        _isVideoAutopilotRunning.value = false
+        _videoAutopilotBadge.value = null
+
+        val effectiveCodec = if (custom.codec == VideoCodecOption.H265 && !_isHevcSupported.value) {
+            _hevcFallbackNotice.value = "HEVC hardware encoder unavailable on this device — fell back to H.264"
+            VideoCodecOption.H264
+        } else {
+            _hevcFallbackNotice.value = null
+            custom.codec
+        }
+
+        updateVideoSettings { vs ->
+            vs.copy(
+                preset = EnhancementPreset.PROTEUS,
+                modelAssetPath = custom.modelAssetPath,
+                scale = custom.scale,
+                topazParams = custom.topazParams.clamped(),
+                enableFaceRecovery = custom.enableFaceRecovery,
+                faceStrength = custom.faceStrength.coerceIn(0f, 1f),
+                enableRife = custom.enableRife,
+                sceneCutGuard = custom.sceneCutGuard,
+                rifeSceneCutSensitivity = custom.rifeSceneCutSensitivity.coerceIn(0.10f, 0.50f),
+                codec = effectiveCodec,
+                bitrateTier = custom.bitrateTier,
+                activeCustomPresetId = custom.id
+            )
+        }
+        recomputeProjectedExportPlan()
     }
 
     fun setVideoScale(newScale: Int) {
-        _videoScale.value = newScale
+        val safe = if (newScale == 1 || newScale == 2 || newScale == 4) newScale else 4
+        updateVideoSettings { it.copy(scale = safe) }
         recomputeProjectedExportPlan()
     }
 
+    fun updateVideoTopazParams(transform: (TopazParams) -> TopazParams) {
+        updateVideoSettings { it.copy(topazParams = transform(it.topazParams).clamped()) }
+    }
+
+    fun resetVideoParamsToPreset() {
+        val cur = _videoSettings.value
+        val custom = cur.activeCustomPresetId?.let { id -> _customPresets.value.firstOrNull { it.id == id } }
+        if (custom != null) {
+            selectVideoCustomPreset(custom)
+        } else {
+            selectVideoPreset(cur.preset)
+        }
+        showTransientNotice("Reset Video parameters to preset defaults")
+    }
+
     fun setEnableRife(enabled: Boolean) {
-        _enableRife.value = enabled
+        updateVideoSettings { it.copy(enableRife = enabled) }
         recomputeProjectedExportPlan()
     }
 
     fun setSceneCutGuard(enabled: Boolean) {
-        _sceneCutGuard.value = enabled
+        updateVideoSettings { it.copy(sceneCutGuard = enabled) }
     }
 
-    fun setPolishStrength(strength: Float) {
-        _polishStrength.value = strength.coerceIn(0f, 1f)
-    }
-
-    fun setEnableFaceRecovery(enabled: Boolean) {
-        if (enabled && !modelManager.isGfpganInstalled()) {
-            _enableFaceRecovery.value = true
-            _showModelsSheet.value = true
-        } else {
-            _enableFaceRecovery.value = enabled
-        }
-    }
-
-    fun setFaceStrength(strength: Float) {
-        _faceStrength.value = strength.coerceIn(0f, 1f)
+    fun setRifeSceneCutSensitivity(sensitivity: Float) {
+        updateVideoSettings { it.copy(rifeSceneCutSensitivity = sensitivity.coerceIn(0.10f, 0.50f)) }
     }
 
     fun setVideoCodec(codec: VideoCodecOption) {
         if (codec == VideoCodecOption.H265 && !_isHevcSupported.value) {
-            _videoCodec.value = VideoCodecOption.H264
+            updateVideoSettings { it.copy(codec = VideoCodecOption.H264) }
             _hevcFallbackNotice.value = "HEVC hardware encoder unavailable on this device — fell back to H.264"
         } else {
-            _videoCodec.value = codec
+            updateVideoSettings { it.copy(codec = codec) }
             _hevcFallbackNotice.value = null
         }
         recomputeProjectedExportPlan()
     }
 
     fun setBitrateTier(tier: BitrateTier) {
-        _bitrateTier.value = tier
+        updateVideoSettings { it.copy(bitrateTier = tier) }
         recomputeProjectedExportPlan()
     }
 
     fun setEnableVideoFaceRecovery(enabled: Boolean) {
         if (enabled && !modelManager.isGfpganInstalled()) {
-            _enableVideoFaceRecovery.value = true
+            updateVideoSettings { it.copy(enableFaceRecovery = true) }
             _showModelsSheet.value = true
         } else {
-            _enableVideoFaceRecovery.value = enabled
+            updateVideoSettings { it.copy(enableFaceRecovery = enabled) }
         }
     }
 
     fun setVideoFaceStrength(strength: Float) {
-        _videoFaceStrength.value = strength.coerceIn(0f, 1f)
+        updateVideoSettings { it.copy(faceStrength = strength.coerceIn(0f, 1f)) }
     }
 
     fun setThermalAutoPause(enabled: Boolean) {
-        _thermalAutoPause.value = enabled
+        updateVideoSettings { it.copy(thermalAutoPause = enabled) }
     }
+
+    fun copyVideoSettingsToPhoto() {
+        val vs = _videoSettings.value
+        val photoScale = if (vs.scale == 1) 2 else vs.scale
+        updatePhotoSettings { ps ->
+            ps.copy(
+                preset = vs.preset,
+                modelAssetPath = vs.modelAssetPath,
+                scale = photoScale,
+                topazParams = vs.topazParams,
+                enableFaceRecovery = vs.enableFaceRecovery,
+                faceStrength = vs.faceStrength,
+                activeCustomPresetId = vs.activeCustomPresetId
+            )
+        }
+        _photoAutopilotBadge.value = _videoAutopilotBadge.value
+        showTransientNotice("Copied Video settings to Photo tab")
+    }
+
+    // --- Custom Preset Manager ---
+
+    fun saveCustomPreset(name: String, fromVideoTab: Boolean): CustomPreset {
+        val cleanName = name.trim().ifEmpty { "Custom Look ${_customPresets.value.size + 1}" }.take(36)
+        val ps = _photoSettings.value
+        val vs = _videoSettings.value
+        val preset = CustomPreset(
+            id = UUID.randomUUID().toString().substring(0, 8),
+            name = cleanName,
+            modelAssetPath = if (fromVideoTab) vs.modelAssetPath else ps.modelAssetPath,
+            scale = if (fromVideoTab) vs.scale else ps.scale,
+            topazParams = if (fromVideoTab) vs.topazParams else ps.topazParams,
+            enableFaceRecovery = if (fromVideoTab) vs.enableFaceRecovery else ps.enableFaceRecovery,
+            faceStrength = if (fromVideoTab) vs.faceStrength else ps.faceStrength,
+            enableRife = vs.enableRife,
+            sceneCutGuard = vs.sceneCutGuard,
+            rifeSceneCutSensitivity = vs.rifeSceneCutSensitivity,
+            codec = vs.codec,
+            bitrateTier = vs.bitrateTier
+        )
+        val updated = listOf(preset) + _customPresets.value
+        _customPresets.value = updated
+        presetRepository.saveCustomPresets(updated)
+
+        if (fromVideoTab) {
+            updateVideoSettings { it.copy(activeCustomPresetId = preset.id) }
+        } else {
+            updatePhotoSettings { it.copy(activeCustomPresetId = preset.id) }
+        }
+        showTransientNotice("Saved preset \"$cleanName\"")
+        return preset
+    }
+
+    fun deleteCustomPreset(id: String) {
+        val updated = _customPresets.value.filterNot { it.id == id }
+        _customPresets.value = updated
+        presetRepository.saveCustomPresets(updated)
+        if (_photoSettings.value.activeCustomPresetId == id) {
+            updatePhotoSettings { it.copy(activeCustomPresetId = null) }
+        }
+        if (_videoSettings.value.activeCustomPresetId == id) {
+            updateVideoSettings { it.copy(activeCustomPresetId = null) }
+        }
+        showTransientNotice("Preset deleted")
+    }
+
+    fun exportCurrentTabAsJson(fromVideoTab: Boolean, previewName: String = "Topaz Studio Preset"): String {
+        val ps = _photoSettings.value
+        val vs = _videoSettings.value
+        val temp = CustomPreset(
+            id = "share",
+            name = previewName.trim().ifEmpty { "Topaz Studio Preset" },
+            modelAssetPath = if (fromVideoTab) vs.modelAssetPath else ps.modelAssetPath,
+            scale = if (fromVideoTab) vs.scale else ps.scale,
+            topazParams = if (fromVideoTab) vs.topazParams else ps.topazParams,
+            enableFaceRecovery = if (fromVideoTab) vs.enableFaceRecovery else ps.enableFaceRecovery,
+            faceStrength = if (fromVideoTab) vs.faceStrength else ps.faceStrength,
+            enableRife = vs.enableRife,
+            sceneCutGuard = vs.sceneCutGuard,
+            rifeSceneCutSensitivity = vs.rifeSceneCutSensitivity,
+            codec = vs.codec,
+            bitrateTier = vs.bitrateTier
+        )
+        return presetRepository.exportPresetToJson(temp)
+    }
+
+    fun exportCustomPresetAsJson(preset: CustomPreset): String {
+        return presetRepository.exportPresetToJson(preset)
+    }
+
+    fun importPresetFromJson(rawJson: String, applyToVideoTab: Boolean): Result<CustomPreset> {
+        val parsed = presetRepository.importPresetFromJson(rawJson)
+        parsed.onSuccess { imported ->
+            val updated = listOf(imported) + _customPresets.value
+            _customPresets.value = updated
+            presetRepository.saveCustomPresets(updated)
+            if (applyToVideoTab) {
+                selectVideoCustomPreset(imported)
+            } else {
+                selectPhotoCustomPreset(imported)
+            }
+            showTransientNotice("Imported preset \"${imported.name}\"")
+        }
+        return parsed
+    }
+
+    // --- Autopilot ---
+
+    private fun runVideoAutopilot(uri: Uri) {
+        videoAutopilotJob?.cancel()
+        videoAutopilotJob = viewModelScope.launch {
+            _isVideoAutopilotRunning.value = true
+            _videoAutopilotBadge.value = "Autopilot analyzing sample frame..."
+            val rec = try {
+                AutopilotAnalyzer.analyzeVideo(getApplication(), uri, _videoMetadata.value)
+            } finally {
+                _isVideoAutopilotRunning.value = false
+            }
+            if (rec != null && _videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+                updateVideoSettings { vs ->
+                    vs.copy(
+                        modelAssetPath = rec.modelAssetPath,
+                        scale = rec.recommendedScale,
+                        topazParams = rec.params,
+                        enableFaceRecovery = rec.enableFaceRecovery,
+                        faceStrength = rec.faceStrength,
+                        activeCustomPresetId = null
+                    )
+                }
+                _videoAutopilotBadge.value = rec.badgeText
+                recomputeProjectedExportPlan()
+            } else if (_videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+                _videoAutopilotBadge.value = "Autopilot fallback: Proteus (${_videoSettings.value.scale}x)"
+            }
+        }
+    }
+
+    // --- 1-Frame Live Video Preview ---
+
+    fun previewVideoFrame() {
+        val uri = _selectedVideoUri.value ?: return
+        if (videoState.value is VideoUpscaleState.Processing) {
+            _videoFramePreviewState.value = VideoFramePreviewState.Error(
+                "Pause or wait for the active video render before running 1-Frame Preview."
+            )
+            return
+        }
+
+        videoFramePreviewJob?.cancel()
+        videoFramePreviewJob = viewModelScope.launch {
+            val startTime = System.currentTimeMillis()
+            _videoFramePreviewState.value = VideoFramePreviewState.Loading("Extracting representative video frame...")
+            val context = getApplication<Application>()
+            val settings = _videoSettings.value
+
+            var extractedFrame: Bitmap? = null
+            var croppedInput: Bitmap? = null
+            var outBitmap: Bitmap? = null
+
+            try {
+                val (rawFrame, framePosMs) = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        val durationMs = _videoMetadata.value?.durationMs
+                            ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                            ?: 0L
+                        val targetMs = if (durationMs > 500L) (durationMs * 0.20).toLong() else 0L
+                        val bmp = retriever.getFrameAtTime(targetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val argb = if (bmp != null && bmp.config != Bitmap.Config.ARGB_8888) {
+                            bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+                        } else {
+                            bmp
+                        }
+                        argb to targetMs
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                if (rawFrame == null) {
+                    _videoFramePreviewState.value = VideoFramePreviewState.Error("Failed to extract a video frame for preview.")
+                    return@launch
+                }
+                extractedFrame = rawFrame
+
+                val targetScale = settings.scale
+                val maxPreviewOutEdge = 3840
+                val maxAllowedInEdge = max(128, maxPreviewOutEdge / targetScale)
+                val (inputForPreview, wasCropped) = if (rawFrame.width > maxAllowedInEdge || rawFrame.height > maxAllowedInEdge) {
+                    val cropW = min(rawFrame.width, maxAllowedInEdge)
+                    val cropH = min(rawFrame.height, maxAllowedInEdge)
+                    val x0 = ((rawFrame.width - cropW) / 2).coerceAtLeast(0)
+                    val y0 = ((rawFrame.height - cropH) / 2).coerceAtLeast(0)
+                    Bitmap.createBitmap(rawFrame, x0, y0, cropW, cropH) to true
+                } else {
+                    rawFrame to false
+                }
+                if (inputForPreview !== rawFrame) {
+                    croppedInput = inputForPreview
+                }
+
+                if (targetScale > 1) {
+                    _videoFramePreviewState.value = VideoFramePreviewState.Loading("Loading ${ModelAssets.displayNameFor(settings.modelAssetPath)}...")
+                    val initOk = withContext(Dispatchers.IO) {
+                        if (currentModelPath != settings.modelAssetPath) {
+                            upscaler.nativeRelease()
+                            val ok = upscaler.nativeInit(context.assets, settings.modelAssetPath)
+                            currentModelPath = if (ok) settings.modelAssetPath else null
+                        }
+                        currentModelPath == settings.modelAssetPath
+                    }
+                    if (!initOk) {
+                        _videoFramePreviewState.value = VideoFramePreviewState.Error("Failed to load AI model for preview.")
+                        return@launch
+                    }
+                }
+
+                val isVulkan = if (targetScale > 1) upscaler.nativeIsUsingVulkan() else false
+                val gfpganPaths = if (settings.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
+                val runFaces = gfpganPaths != null && settings.faceStrength > 0.001f
+
+                val resultBitmap = Bitmap.createBitmap(
+                    inputForPreview.width * targetScale,
+                    inputForPreview.height * targetScale,
+                    Bitmap.Config.ARGB_8888
+                )
+                outBitmap = resultBitmap
+
+                _videoFramePreviewState.value = VideoFramePreviewState.Loading(
+                    if (targetScale > 1) "Enhancing preview frame (${targetScale}x)..." else "Applying Topaz Studio parameters..."
+                )
+
+                val upscaleParams = if (runFaces) TopazParams.NONE else settings.topazParams.clamped()
+                val resCode = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    upscaler.upscaleBitmap(
+                        inputBitmap = inputForPreview,
+                        outputBitmap = resultBitmap,
+                        params = upscaleParams,
+                        scale = targetScale
+                    )
+                }
+
+                if (resCode == NativeUpscaler.RESULT_CANCELLED) {
+                    _videoFramePreviewState.value = VideoFramePreviewState.Idle
+                    return@launch
+                }
+                if (resCode != NativeUpscaler.RESULT_SUCCESS) {
+                    _videoFramePreviewState.value = VideoFramePreviewState.Error("Preview enhancement failed (error $resCode).")
+                    return@launch
+                }
+
+                var facesRestored = 0
+                if (runFaces && gfpganPaths != null) {
+                    _videoFramePreviewState.value = VideoFramePreviewState.Loading("Restoring faces (GFPGAN)...")
+                    val faceRes = withContext(Dispatchers.IO) {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        faceRecoveryPipeline.restoreFaces(
+                            upscaledBitmap = resultBitmap,
+                            paramPath = gfpganPaths.first,
+                            binPath = gfpganPaths.second,
+                            faceStrength = settings.faceStrength
+                        ) { _, _ -> }
+                    }
+                    facesRestored = faceRes.facesRestored
+
+                    if (!settings.topazParams.isNoOp()) {
+                        _videoFramePreviewState.value = VideoFramePreviewState.Loading("Applying Topaz Studio polish...")
+                        withContext(Dispatchers.IO) {
+                            upscaler.polishBitmap(resultBitmap, settings.topazParams.clamped(), inputForPreview)
+                        }
+                    }
+                }
+
+                val elapsedMs = System.currentTimeMillis() - startTime
+                val (beforePreview, afterPreview) = withContext(Dispatchers.IO) {
+                    val bPrev = downsampleForPreview(inputForPreview, 2048)
+                    val aPrev = downsampleForPreview(resultBitmap, 2048)
+                    bPrev to aPrev
+                }
+
+                if (beforePreview !== rawFrame && !rawFrame.isRecycled) rawFrame.recycle()
+                if (croppedInput != null && beforePreview !== croppedInput && !croppedInput.isRecycled) croppedInput.recycle()
+                if (afterPreview !== resultBitmap && !resultBitmap.isRecycled) resultBitmap.recycle()
+                extractedFrame = null
+                croppedInput = null
+                outBitmap = null
+
+                val modeTag = settings.activeCustomPresetId?.let { cid ->
+                    _customPresets.value.firstOrNull { it.id == cid }?.name
+                } ?: settings.preset.displayName
+                val cropNote = if (wasCropped) " • Center crop" else ""
+                val summary = "${ModelAssets.displayNameFor(settings.modelAssetPath)} • $modeTag (${targetScale}x)$cropNote"
+
+                _videoFramePreviewState.value = VideoFramePreviewState.Ready(
+                    beforeBitmap = beforePreview,
+                    afterBitmap = afterPreview,
+                    framePositionMs = framePosMs,
+                    elapsedMs = elapsedMs,
+                    scaleUsed = targetScale,
+                    facesRestored = facesRestored,
+                    isVulkan = isVulkan,
+                    summaryLabel = summary
+                )
+            } catch (_: CancellationException) {
+                extractedFrame?.takeIf { !it.isRecycled }?.recycle()
+                croppedInput?.takeIf { !it.isRecycled }?.recycle()
+                outBitmap?.takeIf { !it.isRecycled }?.recycle()
+                _videoFramePreviewState.value = VideoFramePreviewState.Idle
+            } catch (e: Exception) {
+                extractedFrame?.takeIf { !it.isRecycled }?.recycle()
+                croppedInput?.takeIf { !it.isRecycled }?.recycle()
+                outBitmap?.takeIf { !it.isRecycled }?.recycle()
+                _videoFramePreviewState.value = VideoFramePreviewState.Error(
+                    e.message ?: "Failed to generate 1-frame preview."
+                )
+            }
+        }
+    }
+
+    fun dismissVideoFramePreview() {
+        upscaler.nativeCancel()
+        videoFramePreviewJob?.cancel()
+        videoFramePreviewJob = null
+        _videoFramePreviewState.value = VideoFramePreviewState.Idle
+    }
+
+    // --- Models Sheet ---
 
     fun openModelsSheet() {
         modelManager.refreshStatus()
@@ -244,6 +760,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         modelManager.deleteModel(modelId)
     }
 
+    // --- Video Selection & Batch Queue ---
+
     fun selectVideo(uri: Uri) {
         takeReadPermissionSafe(uri)
         _selectedVideoUri.value = uri
@@ -259,6 +777,9 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             _videoMetadata.value = meta
             _selectedVideoName.value = displayName
             recomputeProjectedExportPlan()
+            if (_videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+                runVideoAutopilot(uri)
+            }
         }
     }
 
@@ -267,21 +788,19 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             _projectedExportPlan.value = null
             return
         }
-        val scale = _videoScale.value
-        val outFps = if (_enableRife.value) meta.fps * 2f else meta.fps
-        val codec = _videoCodec.value
-        val tier = _bitrateTier.value
+        val vs = _videoSettings.value
+        val outFps = if (vs.enableRife) meta.fps * 2f else meta.fps
 
         viewModelScope.launch(Dispatchers.IO) {
             val plan = VideoEncoderHelper.resolveEncoderPlan(
                 codedWidth = meta.codedWidth.coerceAtLeast(2),
                 codedHeight = meta.codedHeight.coerceAtLeast(2),
                 rotation = meta.rotation,
-                scale = scale,
+                scale = vs.scale,
                 fps = outFps,
                 durationMs = meta.durationMs,
-                requestedCodec = codec,
-                bitrateTier = tier
+                requestedCodec = vs.codec,
+                bitrateTier = vs.bitrateTier
             )
             _projectedExportPlan.value = plan
         }
@@ -297,7 +816,6 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             VideoJobStateHolder.enqueue(items)
-            // Also show the first video in metadata preview if none selected yet
             if (_selectedVideoUri.value == null && uris.isNotEmpty()) {
                 selectVideo(uris.first())
             }
@@ -408,28 +926,34 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun buildQueueItem(uri: Uri, fallbackName: String): VideoQueueItem {
-        val preset = _selectedPreset.value
+        val vs = _videoSettings.value
         val name = resolveDisplayName(uri) ?: fallbackName
-        val effectiveCodec = if (_videoCodec.value == VideoCodecOption.H265 && !_isHevcSupported.value) {
+        val effectiveCodec = if (vs.codec == VideoCodecOption.H265 && !_isHevcSupported.value) {
             VideoCodecOption.H264
         } else {
-            _videoCodec.value
+            vs.codec
         }
+        val presetLabel = vs.activeCustomPresetId?.let { cid ->
+            _customPresets.value.firstOrNull { it.id == cid }?.name
+        } ?: vs.preset.displayName
+
         return VideoQueueItem(
             id = UUID.randomUUID().toString().substring(0, 8),
             inputUriString = uri.toString(),
             fileName = name,
-            modelAssetPath = preset.modelAssetPath,
-            presetName = preset.displayName,
-            scale = _videoScale.value,
-            polishStrength = _polishStrength.value,
-            enableRife = _enableRife.value,
-            sceneCutGuard = _sceneCutGuard.value,
-            enableFaceRecovery = _enableVideoFaceRecovery.value,
-            faceStrength = _videoFaceStrength.value,
+            modelAssetPath = vs.modelAssetPath,
+            presetName = presetLabel,
+            scale = vs.scale,
+            topazParams = vs.topazParams.clamped(),
+            polishStrength = vs.topazParams.sharpen,
+            enableRife = vs.enableRife,
+            sceneCutGuard = vs.sceneCutGuard,
+            rifeSceneCutSensitivity = vs.rifeSceneCutSensitivity,
+            enableFaceRecovery = vs.enableFaceRecovery,
+            faceStrength = vs.faceStrength,
             codec = effectiveCodec,
-            bitrateTier = _bitrateTier.value,
-            thermalAutoPause = _thermalAutoPause.value
+            bitrateTier = vs.bitrateTier,
+            thermalAutoPause = vs.thermalAutoPause
         )
     }
 
@@ -488,7 +1012,16 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // --- Photo Processing ---
+
     fun processImage(uri: Uri) {
+        if (videoState.value is VideoUpscaleState.Processing) {
+            _uiState.value = EnhancerUiState.Error(
+                "A background video render is running. Wait for it to finish or cancel it before upscaling a photo."
+            )
+            return
+        }
+
         upscaleJob?.cancel()
         upscaleJob = viewModelScope.launch {
             val startTime = System.currentTimeMillis()
@@ -496,7 +1029,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 progress = 0,
                 isVulkan = false,
                 elapsedMs = 0L,
-                stageLabel = "Upscaling photo..."
+                stageLabel = "Decoding photo..."
             )
 
             val context = getApplication<Application>()
@@ -525,7 +1058,34 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val inputBitmap: Bitmap = decodedInput
                 cleanupInputBitmap = inputBitmap
 
-                val modelPath = _selectedPreset.value.modelAssetPath
+                var activeSettings = _photoSettings.value
+                var appliedAutopilotBadge: String? = null
+
+                if (activeSettings.preset == EnhancementPreset.AUTOPILOT) {
+                    _uiState.value = EnhancerUiState.Processing(
+                        progress = 3,
+                        isVulkan = false,
+                        elapsedMs = System.currentTimeMillis() - startTime,
+                        stageLabel = "Autopilot analyzing photo..."
+                    )
+                    val rec = AutopilotAnalyzer.analyzeBitmap(inputBitmap, isVideo = false)
+                    val autoScale = if (rec.recommendedScale == 1) 2 else rec.recommendedScale
+                    updatePhotoSettings { ps ->
+                        ps.copy(
+                            modelAssetPath = rec.modelAssetPath,
+                            scale = autoScale,
+                            topazParams = rec.params,
+                            enableFaceRecovery = rec.enableFaceRecovery,
+                            faceStrength = rec.faceStrength,
+                            activeCustomPresetId = null
+                        )
+                    }
+                    activeSettings = _photoSettings.value
+                    appliedAutopilotBadge = rec.badgeText
+                    _photoAutopilotBadge.value = rec.badgeText
+                }
+
+                val modelPath = activeSettings.modelAssetPath
                 val initOk = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                     if (currentModelPath != modelPath) {
@@ -546,11 +1106,11 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 val isVulkan = upscaler.nativeIsUsingVulkan()
-                val gfpganPaths = if (_enableFaceRecovery.value) modelManager.getGfpganModelPaths() else null
-                val runFaceRecovery = gfpganPaths != null
+                val gfpganPaths = if (activeSettings.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
+                val runFaceRecovery = gfpganPaths != null && activeSettings.faceStrength > 0.001f
 
                 _uiState.value = EnhancerUiState.Processing(
-                    progress = 0,
+                    progress = 5,
                     isVulkan = isVulkan,
                     elapsedMs = System.currentTimeMillis() - startTime,
                     stageLabel = "Upscaling photo..."
@@ -568,9 +1128,9 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
-                val targetScale = _scale.value
-                val polish = _polishStrength.value
-                val faceStrength = _faceStrength.value
+                val targetScale = activeSettings.scale
+                val topazParams = activeSettings.topazParams.clamped()
+                val faceStrength = activeSettings.faceStrength
 
                 val outBitmap: Bitmap = Bitmap.createBitmap(
                     inputBitmap.width * targetScale,
@@ -580,12 +1140,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 cleanupOutBitmap = outBitmap
 
                 val upscaleWeight = if (runFaceRecovery) 0.70f else 1.0f
-                val upscalePolish = if (runFaceRecovery) 0f else polish
+                val upscaleParams = if (runFaceRecovery) TopazParams.NONE else topazParams
                 var lastProgressEmitMs = 0L
 
                 val resultCode = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap, upscalePolish, targetScale) { pct ->
+                    upscaler.upscaleBitmap(inputBitmap, outBitmap, upscaleParams, targetScale) { pct ->
                         val now = System.currentTimeMillis()
                         if (now - lastProgressEmitMs >= 200L || pct >= 100) {
                             lastProgressEmitMs = now
@@ -650,16 +1210,16 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     }
                     facesRestoredCount = faceResult.facesRestored
 
-                    if (polish > 0.001f) {
+                    if (!topazParams.isNoOp()) {
                         _uiState.value = EnhancerUiState.Processing(
                             progress = 96,
                             isVulkan = isVulkan,
                             elapsedMs = System.currentTimeMillis() - startTime,
-                            stageLabel = "Applying Topaz polish..."
+                            stageLabel = "Applying Topaz Studio polish..."
                         )
                         withContext(Dispatchers.IO) {
                             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                            upscaler.nativePolishBitmap(outBitmap, polish)
+                            upscaler.polishBitmap(outBitmap, topazParams, inputBitmap)
                         }
                     }
                 }
@@ -680,7 +1240,6 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     Triple(beforePreview, afterPreview, tempFile.absolutePath)
                 }
 
-                // Ownership transferred to Result previews
                 cleanupInputBitmap = null
                 cleanupOutBitmap = null
 
@@ -691,7 +1250,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     isVulkan = isVulkan,
                     elapsedMs = totalMs,
                     scaleUsed = targetScale,
-                    facesRestored = facesRestoredCount
+                    facesRestored = facesRestoredCount,
+                    autopilotBadge = appliedAutopilotBadge
                 )
             } catch (_: CancellationException) {
                 timerJob?.cancel()
@@ -799,10 +1359,5 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             resolver.delete(uri, null, null)
             null
         }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        upscaler.nativeRelease()
     }
 }

@@ -81,11 +81,16 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
     jobject /* thiz */,
     jobject inputBitmap,
     jobject outputBitmap,
-    jfloat polishStrength,
+    jfloat sharpen,
+    jfloat recoverDetail,
+    jfloat denoise,
+    jfloat antiHalo,
+    jfloat filmGrain,
+    jfloat originalMix,
     jint scale,
     jobject progressCallback
 ) {
-    if (!gUpscaler) {
+    if (scale > 1 && !gUpscaler) {
         LOGE("Upscaler not initialized");
         return -1;
     }
@@ -101,6 +106,15 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
     if (inInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
         outInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
         LOGE("Bitmaps must be RGBA_8888");
+        return -1;
+    }
+
+    const int inW = static_cast<int>(inInfo.width);
+    const int inH = static_cast<int>(inInfo.height);
+    const int safeScale = (scale == 1 || scale == 2 || scale == 4) ? static_cast<int>(scale) : 4;
+    if (static_cast<int>(outInfo.width) < inW * safeScale ||
+        static_cast<int>(outInfo.height) < inH * safeScale) {
+        LOGE("Output bitmap dimensions too small for scale %d", safeScale);
         return -1;
     }
 
@@ -125,48 +139,51 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
 
     gCancelFlag.store(false, std::memory_order_relaxed);
 
-    const int inW = static_cast<int>(inInfo.width);
-    const int inH = static_cast<int>(inInfo.height);
-    int result = -1;
-
     auto progressCb = [&](int percent) {
         if (progressCallback != nullptr && onProgressMethod != nullptr) {
             env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
         }
     };
 
-    if (scale == 2) {
-        const int tmpW = inW * 4;
-        const int tmpH = inH * 4;
-        std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * tmpH * 4);
-        result = gUpscaler->upscaleRgba(
+    const topaz::TopazParams params{
+        static_cast<float>(sharpen),
+        static_cast<float>(recoverDetail),
+        static_cast<float>(denoise),
+        static_cast<float>(antiHalo),
+        static_cast<float>(filmGrain),
+        static_cast<float>(originalMix)
+    };
+
+    int result = -1;
+    if (safeScale == 1 && !gUpscaler) {
+        const size_t bytes = static_cast<size_t>(inW) * static_cast<size_t>(inH) * 4;
+        std::memcpy(outPixels, inPixels, bytes);
+        if (!params.isNoOp()) {
+            topaz::applyTopazPolish(
+                static_cast<uint8_t*>(outPixels),
+                inW,
+                inH,
+                params,
+                static_cast<const uint8_t*>(inPixels),
+                inW,
+                inH
+            );
+        }
+        progressCb(100);
+        result = 0;
+    } else {
+        result = gUpscaler->upscaleScaledRgba(
             static_cast<const uint8_t*>(inPixels),
             inW,
             inH,
-            tmp4x.data(),
+            static_cast<uint8_t*>(outPixels),
+            safeScale,
+            params,
             256,
             16,
             progressCb,
             gCancelFlag
         );
-        if (result == 0) {
-            topaz::applyTopazPolish(tmp4x.data(), tmpW, tmpH, polishStrength);
-            topaz::downsample2xRgba(tmp4x.data(), tmpW, tmpH, static_cast<uint8_t*>(outPixels));
-        }
-    } else {
-        result = gUpscaler->upscaleRgba(
-            static_cast<const uint8_t*>(inPixels),
-            inW,
-            inH,
-            static_cast<uint8_t*>(outPixels),
-            256, // tileSize
-            16,  // pad
-            progressCb,
-            gCancelFlag
-        );
-        if (result == 0) {
-            topaz::applyTopazPolish(static_cast<uint8_t*>(outPixels), inW * 4, inH * 4, polishStrength);
-        }
     }
 
     AndroidBitmap_unlockPixels(env, outputBitmap);
@@ -183,11 +200,16 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
     jint width,
     jint height,
     jbyteArray outRgbaArray,
-    jfloat polishStrength,
+    jfloat sharpen,
+    jfloat recoverDetail,
+    jfloat denoise,
+    jfloat antiHalo,
+    jfloat filmGrain,
+    jfloat originalMix,
     jint scale,
     jobject progressCallback
 ) {
-    if (!gUpscaler) {
+    if (scale > 1 && !gUpscaler) {
         LOGE("Upscaler not initialized");
         return -1;
     }
@@ -208,7 +230,6 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
     }
 
     gCancelFlag.store(false, std::memory_order_relaxed);
-    int result = -1;
 
     auto progressCb = [&](int percent) {
         if (progressCallback != nullptr && onProgressMethod != nullptr) {
@@ -216,43 +237,46 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
         }
     };
 
-    if (scale == 1) {
+    const topaz::TopazParams params{
+        static_cast<float>(sharpen),
+        static_cast<float>(recoverDetail),
+        static_cast<float>(denoise),
+        static_cast<float>(antiHalo),
+        static_cast<float>(filmGrain),
+        static_cast<float>(originalMix)
+    };
+
+    const int safeScale = (scale == 1 || scale == 2 || scale == 4) ? static_cast<int>(scale) : 4;
+    int result = -1;
+    if (safeScale == 1 && !gUpscaler) {
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
         std::memcpy(outBytes, inBytes, bytes);
-        topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(outBytes), width, height, polishStrength);
+        if (!params.isNoOp()) {
+            topaz::applyTopazPolish(
+                reinterpret_cast<uint8_t*>(outBytes),
+                static_cast<int>(width),
+                static_cast<int>(height),
+                params,
+                reinterpret_cast<const uint8_t*>(inBytes),
+                static_cast<int>(width),
+                static_cast<int>(height)
+            );
+        }
+        progressCb(100);
         result = 0;
-    } else if (scale == 2) {
-        const int tmpW = width * 4;
-        const int tmpH = height * 4;
-        std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * tmpH * 4);
-        result = gUpscaler->upscaleRgba(
-            reinterpret_cast<const uint8_t*>(inBytes),
-            width,
-            height,
-            tmp4x.data(),
-            256,
-            16,
-            progressCb,
-            gCancelFlag
-        );
-        if (result == 0) {
-            topaz::applyTopazPolish(tmp4x.data(), tmpW, tmpH, polishStrength);
-            topaz::downsample2xRgba(tmp4x.data(), tmpW, tmpH, reinterpret_cast<uint8_t*>(outBytes));
-        }
     } else {
-        result = gUpscaler->upscaleRgba(
+        result = gUpscaler->upscaleScaledRgba(
             reinterpret_cast<const uint8_t*>(inBytes),
-            width,
-            height,
+            static_cast<int>(width),
+            static_cast<int>(height),
             reinterpret_cast<uint8_t*>(outBytes),
+            safeScale,
+            params,
             256,
             16,
             progressCb,
             gCancelFlag
         );
-        if (result == 0) {
-            topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(outBytes), width * 4, height * 4, polishStrength);
-        }
     }
 
     env->ReleaseByteArrayElements(inRgbaArray, inBytes, JNI_ABORT);
@@ -268,16 +292,50 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishRgba(
     jbyteArray rgbaArray,
     jint width,
     jint height,
-    jfloat polishStrength
+    jfloat sharpen,
+    jfloat recoverDetail,
+    jfloat denoise,
+    jfloat antiHalo,
+    jfloat filmGrain,
+    jfloat originalMix,
+    jbyteArray origRgbaArray,
+    jint origWidth,
+    jint origHeight
 ) {
-    if (!rgbaArray || width <= 0 || height <= 0 || polishStrength <= 0.001f) {
+    const topaz::TopazParams params{
+        static_cast<float>(sharpen),
+        static_cast<float>(recoverDetail),
+        static_cast<float>(denoise),
+        static_cast<float>(antiHalo),
+        static_cast<float>(filmGrain),
+        static_cast<float>(originalMix)
+    };
+    if (!rgbaArray || width <= 0 || height <= 0 || params.isNoOp()) {
         return;
     }
     jbyte* bytes = env->GetByteArrayElements(rgbaArray, nullptr);
     if (!bytes) {
         return;
     }
-    topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(bytes), width, height, polishStrength);
+
+    jbyte* origBytes = nullptr;
+    if (origRgbaArray != nullptr && origWidth > 0 && origHeight > 0 && params.originalMix > 0.001f) {
+        origBytes = env->GetByteArrayElements(origRgbaArray, nullptr);
+    }
+
+    topaz::applyTopazPolish(
+        reinterpret_cast<uint8_t*>(bytes),
+        static_cast<int>(width),
+        static_cast<int>(height),
+        params,
+        reinterpret_cast<const uint8_t*>(origBytes),
+        static_cast<int>(origWidth),
+        static_cast<int>(origHeight)
+    );
+
+    if (origBytes) {
+        env->ReleaseByteArrayElements(origRgbaArray, origBytes, JNI_ABORT);
+    }
     env->ReleaseByteArrayElements(rgbaArray, bytes, 0);
 }
 
@@ -286,9 +344,23 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishBitmap(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
-    jfloat polishStrength
+    jfloat sharpen,
+    jfloat recoverDetail,
+    jfloat denoise,
+    jfloat antiHalo,
+    jfloat filmGrain,
+    jfloat originalMix,
+    jobject origBitmap
 ) {
-    if (!bitmap || polishStrength <= 0.001f) {
+    const topaz::TopazParams params{
+        static_cast<float>(sharpen),
+        static_cast<float>(recoverDetail),
+        static_cast<float>(denoise),
+        static_cast<float>(antiHalo),
+        static_cast<float>(filmGrain),
+        static_cast<float>(originalMix)
+    };
+    if (!bitmap || params.isNoOp()) {
         return;
     }
     AndroidBitmapInfo info{};
@@ -302,12 +374,36 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishBitmap(
         LOGE("nativePolishBitmap: failed to lock pixels");
         return;
     }
+
+    void* origPixels = nullptr;
+    int origW = 0;
+    int origH = 0;
+    bool lockedOrig = false;
+    if (origBitmap != nullptr && !env->IsSameObject(bitmap, origBitmap) && params.originalMix > 0.001f) {
+        AndroidBitmapInfo origInfo{};
+        if (AndroidBitmap_getInfo(env, origBitmap, &origInfo) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            origInfo.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+            AndroidBitmap_lockPixels(env, origBitmap, &origPixels) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            origPixels != nullptr) {
+            lockedOrig = true;
+            origW = static_cast<int>(origInfo.width);
+            origH = static_cast<int>(origInfo.height);
+        }
+    }
+
     topaz::applyTopazPolish(
         static_cast<uint8_t*>(pixels),
         static_cast<int>(info.width),
         static_cast<int>(info.height),
-        polishStrength
+        params,
+        static_cast<const uint8_t*>(origPixels),
+        origW,
+        origH
     );
+
+    if (lockedOrig) {
+        AndroidBitmap_unlockPixels(env, origBitmap);
+    }
     AndroidBitmap_unlockPixels(env, bitmap);
 }
 

@@ -14,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.topaz.enhancer.BitrateTier
 import com.topaz.enhancer.MainActivity
+import com.topaz.enhancer.TopazParams
 import com.topaz.enhancer.VideoCodecOption
 import com.topaz.enhancer.VideoJobStatus
 import com.topaz.enhancer.VideoQueueItem
@@ -188,8 +189,15 @@ object VideoJobStateHolder {
                     put("presetName", item.presetName)
                     put("scale", item.scale)
                     put("polishStrength", item.polishStrength.toDouble())
+                    put("sharpen", item.topazParams.sharpen.toDouble())
+                    put("recoverDetail", item.topazParams.recoverDetail.toDouble())
+                    put("denoise", item.topazParams.denoise.toDouble())
+                    put("antiHalo", item.topazParams.antiHalo.toDouble())
+                    put("filmGrain", item.topazParams.filmGrain.toDouble())
+                    put("originalMix", item.topazParams.originalMix.toDouble())
                     put("enableRife", item.enableRife)
                     put("sceneCutGuard", item.sceneCutGuard)
+                    put("rifeSceneCutSensitivity", item.rifeSceneCutSensitivity.toDouble())
                     put("enableFaceRecovery", item.enableFaceRecovery)
                     put("faceStrength", item.faceStrength.toDouble())
                     put("codec", item.codec.name)
@@ -239,17 +247,36 @@ object VideoJobStateHolder {
                     BitrateTier.valueOf(obj.optString("bitrateTier", BitrateTier.HIGH.name))
                 }.getOrDefault(BitrateTier.HIGH)
 
+                val fallbackStrength = obj.optDouble("polishStrength", 0.65).toFloat()
+                val restoredParams = if (obj.has("sharpen")) {
+                    TopazParams(
+                        sharpen = obj.optDouble("sharpen", 0.65).toFloat(),
+                        recoverDetail = obj.optDouble("recoverDetail", 0.55).toFloat(),
+                        denoise = obj.optDouble("denoise", 0.25).toFloat(),
+                        antiHalo = obj.optDouble("antiHalo", 0.70).toFloat(),
+                        filmGrain = obj.optDouble("filmGrain", 0.12).toFloat(),
+                        originalMix = obj.optDouble("originalMix", 0.15).toFloat()
+                    ).clamped()
+                } else {
+                    TopazParams.fromLegacyStrength(fallbackStrength)
+                }
+
                 restored.add(
                     VideoQueueItem(
                         id = obj.getString("id"),
                         inputUriString = obj.getString("inputUriString"),
                         fileName = obj.optString("fileName", "Enhanced Video"),
                         modelAssetPath = obj.optString("modelAssetPath", "models/realesr-animevideov3-x4"),
-                        presetName = obj.optString("presetName", "Topaz Crisp"),
+                        presetName = obj.optString("presetName", "Proteus"),
                         scale = obj.optInt("scale", 4),
-                        polishStrength = obj.optDouble("polishStrength", 0.7).toFloat(),
+                        topazParams = restoredParams,
+                        polishStrength = restoredParams.sharpen,
                         enableRife = obj.optBoolean("enableRife", false),
                         sceneCutGuard = obj.optBoolean("sceneCutGuard", true),
+                        rifeSceneCutSensitivity = obj.optDouble(
+                            "rifeSceneCutSensitivity",
+                            NativeRife.DEFAULT_SCENE_CUT_THRESHOLD.toDouble()
+                        ).toFloat().coerceIn(0.10f, 0.50f),
                         enableFaceRecovery = obj.optBoolean("enableFaceRecovery", false),
                         faceStrength = obj.optDouble("faceStrength", 0.70).toFloat(),
                         codec = codec,
@@ -418,7 +445,7 @@ class VideoUpscaleService : Service() {
 
         val gfpganPaths = if (item.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
         val sceneCutThreshold = if (item.sceneCutGuard) {
-            NativeRife.DEFAULT_SCENE_CUT_THRESHOLD
+            item.rifeSceneCutSensitivity.coerceIn(0.10f, 0.50f)
         } else {
             2.0f
         }
@@ -455,7 +482,7 @@ class VideoUpscaleService : Service() {
                 outputFile = outFile,
                 modelAssetPath = item.modelAssetPath,
                 scale = item.scale,
-                polishStrength = item.polishStrength,
+                topazParams = item.topazParams,
                 enableRife = item.enableRife,
                 sceneCutThreshold = sceneCutThreshold,
                 codecOption = item.codec,

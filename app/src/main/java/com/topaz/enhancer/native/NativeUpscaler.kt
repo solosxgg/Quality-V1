@@ -2,6 +2,7 @@ package com.topaz.enhancer.native
 
 import android.content.res.AssetManager
 import android.graphics.Bitmap
+import com.topaz.enhancer.TopazParams
 
 class NativeUpscaler {
 
@@ -23,10 +24,16 @@ class NativeUpscaler {
     external fun nativeIsUsingVulkan(): Boolean
     external fun nativeCancel()
     external fun nativeRelease()
+
     external fun nativeUpscaleBitmap(
         inputBitmap: Bitmap,
         outputBitmap: Bitmap,
-        polishStrength: Float,
+        sharpen: Float,
+        recoverDetail: Float,
+        denoise: Float,
+        antiHalo: Float,
+        filmGrain: Float,
+        originalMix: Float,
         scale: Int,
         progressCallback: ProgressCallback?
     ): Int
@@ -36,7 +43,12 @@ class NativeUpscaler {
         width: Int,
         height: Int,
         outRgba: ByteArray,
-        polishStrength: Float,
+        sharpen: Float,
+        recoverDetail: Float,
+        denoise: Float,
+        antiHalo: Float,
+        filmGrain: Float,
+        originalMix: Float,
         scale: Int,
         progressCallback: ProgressCallback? = null
     ): Int
@@ -45,11 +57,117 @@ class NativeUpscaler {
         rgba: ByteArray,
         width: Int,
         height: Int,
-        polishStrength: Float
+        sharpen: Float,
+        recoverDetail: Float,
+        denoise: Float,
+        antiHalo: Float,
+        filmGrain: Float,
+        originalMix: Float,
+        origRgba: ByteArray? = null,
+        origWidth: Int = 0,
+        origHeight: Int = 0
     )
 
     external fun nativePolishBitmap(
         bitmap: Bitmap,
-        polishStrength: Float
+        sharpen: Float,
+        recoverDetail: Float,
+        denoise: Float,
+        antiHalo: Float,
+        filmGrain: Float,
+        originalMix: Float,
+        origBitmap: Bitmap? = null
     )
+
+    fun upscaleBitmap(
+        inputBitmap: Bitmap,
+        outputBitmap: Bitmap,
+        params: TopazParams,
+        scale: Int,
+        progressCallback: ProgressCallback? = null
+    ): Int {
+        return nativeUpscaleBitmap(
+            inputBitmap = inputBitmap,
+            outputBitmap = outputBitmap,
+            sharpen = params.sharpen,
+            recoverDetail = params.recoverDetail,
+            denoise = params.denoise,
+            antiHalo = params.antiHalo,
+            filmGrain = params.filmGrain,
+            originalMix = params.originalMix,
+            scale = scale,
+            progressCallback = progressCallback
+        )
+    }
+
+    fun upscaleRgba(
+        inRgba: ByteArray,
+        width: Int,
+        height: Int,
+        outRgba: ByteArray,
+        params: TopazParams,
+        scale: Int,
+        progressCallback: ProgressCallback? = null
+    ): Int {
+        return nativeUpscaleRgba(
+            inRgba = inRgba,
+            width = width,
+            height = height,
+            outRgba = outRgba,
+            sharpen = params.sharpen,
+            recoverDetail = params.recoverDetail,
+            denoise = params.denoise,
+            antiHalo = params.antiHalo,
+            filmGrain = params.filmGrain,
+            originalMix = params.originalMix,
+            scale = scale,
+            progressCallback = progressCallback
+        )
+    }
+
+    fun polishRgba(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        params: TopazParams,
+        origRgba: ByteArray? = null,
+        origWidth: Int = 0,
+        origHeight: Int = 0
+    ) {
+        nativePolishRgba(
+            rgba = rgba,
+            width = width,
+            height = height,
+            sharpen = params.sharpen,
+            recoverDetail = params.recoverDetail,
+            denoise = params.denoise,
+            antiHalo = params.antiHalo,
+            filmGrain = params.filmGrain,
+            originalMix = params.originalMix,
+            origRgba = origRgba,
+            origWidth = origWidth,
+            origHeight = origHeight
+        )
+    }
+
+    fun polishBitmap(
+        bitmap: Bitmap,
+        params: TopazParams,
+        origBitmap: Bitmap? = null
+    ) {
+        nativePolishBitmap(
+            bitmap = bitmap,
+            sharpen = params.sharpen,
+            recoverDetail = params.recoverDetail,
+            denoise = params.denoise,
+            antiHalo = params.antiHalo,
+            filmGrain = params.filmGrain,
+            originalMix = params.originalMix,
+            origBitmap = origBitmap
+        )
+    }
+
+    fun polishBitmap(bitmap: Bitmap, strength: Float) {
+        polishBitmap(bitmap, TopazParams.fromLegacyStrength(strength))
+    }
 }

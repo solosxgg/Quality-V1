@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
@@ -58,11 +59,14 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,7 +75,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +88,11 @@ import com.topaz.enhancer.models.ModelDownloadStatus
 import com.topaz.enhancer.models.ModelManager
 import com.topaz.enhancer.models.ModelManagerSheet
 import com.topaz.enhancer.ui.components.BeforeAfterSlider
+import com.topaz.enhancer.ui.components.ImportPresetJsonDialog
+import com.topaz.enhancer.ui.components.SaveCustomPresetDialog
+import com.topaz.enhancer.ui.components.TopazPresetControlsCard
+import com.topaz.enhancer.ui.components.TopazStudioParametersCard
+import com.topaz.enhancer.ui.components.VideoFramePreviewDialog
 import com.topaz.enhancer.ui.theme.TopazEnhancerTheme
 import com.topaz.enhancer.video.ResolvedEncoderPlan
 import java.io.File
@@ -105,26 +116,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showImportPresetDialog by remember { mutableStateOf(false) }
 
     val uiState by viewModel.uiState.collectAsState()
-    val selectedPreset by viewModel.selectedPreset.collectAsState()
-    val scale by viewModel.scale.collectAsState()
-    val videoScale by viewModel.videoScale.collectAsState()
-    val enableRife by viewModel.enableRife.collectAsState()
-    val sceneCutGuard by viewModel.sceneCutGuard.collectAsState()
-    val polishStrength by viewModel.polishStrength.collectAsState()
-    val enableFaceRecovery by viewModel.enableFaceRecovery.collectAsState()
-    val faceStrength by viewModel.faceStrength.collectAsState()
+    val photoSettings by viewModel.photoSettings.collectAsState()
+    val videoSettings by viewModel.videoSettings.collectAsState()
+    val customPresets by viewModel.customPresets.collectAsState()
+    val photoAutopilotBadge by viewModel.photoAutopilotBadge.collectAsState()
+    val videoAutopilotBadge by viewModel.videoAutopilotBadge.collectAsState()
+    val isVideoAutopilotRunning by viewModel.isVideoAutopilotRunning.collectAsState()
+    val studioNotice by viewModel.studioNotice.collectAsState()
+    val videoFramePreviewState by viewModel.videoFramePreviewState.collectAsState()
+
     val downloadableModels by viewModel.downloadableModels.collectAsState()
     val showModelsSheet by viewModel.showModelsSheet.collectAsState()
 
-    val videoCodec by viewModel.videoCodec.collectAsState()
     val isHevcSupported by viewModel.isHevcSupported.collectAsState()
     val hevcFallbackNotice by viewModel.hevcFallbackNotice.collectAsState()
-    val bitrateTier by viewModel.bitrateTier.collectAsState()
-    val enableVideoFaceRecovery by viewModel.enableVideoFaceRecovery.collectAsState()
-    val videoFaceStrength by viewModel.videoFaceStrength.collectAsState()
-    val thermalAutoPause by viewModel.thermalAutoPause.collectAsState()
     val projectedExportPlan by viewModel.projectedExportPlan.collectAsState()
 
     val isGfpganInstalled = downloadableModels
@@ -139,6 +148,16 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     val previewQueueItemId by viewModel.previewQueueItemId.collectAsState()
     val previewQueueItem = remember(previewQueueItemId, videoQueue) {
         previewQueueItemId?.let { id -> videoQueue.firstOrNull { it.id == id } }
+    }
+
+    val clipboard = LocalClipboardManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(studioNotice) {
+        val msg = studioNotice
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStudioNotice()
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -192,6 +211,7 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -249,17 +269,29 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
             if (selectedTab == 0) {
                 PhotoTab(
                     uiState = uiState,
-                    selectedPreset = selectedPreset,
-                    scale = scale,
-                    polishStrength = polishStrength,
-                    enableFaceRecovery = enableFaceRecovery,
-                    faceStrength = faceStrength,
+                    settings = photoSettings,
+                    customPresets = customPresets,
+                    autopilotBadge = photoAutopilotBadge,
                     isGfpganInstalled = isGfpganInstalled,
-                    onSelectPreset = viewModel::selectPreset,
-                    onSelectScale = viewModel::setScale,
-                    onPolishChange = viewModel::setPolishStrength,
-                    onEnableFaceRecoveryChange = viewModel::setEnableFaceRecovery,
-                    onFaceStrengthChange = viewModel::setFaceStrength,
+                    onSelectPreset = viewModel::selectPhotoPreset,
+                    onSelectCustomPreset = viewModel::selectPhotoCustomPreset,
+                    onDeleteCustomPreset = viewModel::deleteCustomPreset,
+                    onCopyCustomPresetJson = { preset ->
+                        clipboard.setText(AnnotatedString(viewModel.exportCustomPresetAsJson(preset)))
+                        viewModel.notifyPresetJsonCopied(preset.name)
+                    },
+                    onSelectScale = viewModel::setPhotoScale,
+                    onParamsChange = viewModel::updatePhotoTopazParams,
+                    onResetToPreset = viewModel::resetPhotoParamsToPreset,
+                    onCopyJsonToClipboard = {
+                        clipboard.setText(AnnotatedString(viewModel.exportCurrentTabAsJson(fromVideoTab = false)))
+                        viewModel.notifyPresetJsonCopied()
+                    },
+                    onOpenSavePresetDialog = { showSavePresetDialog = true },
+                    onOpenImportPresetDialog = { showImportPresetDialog = true },
+                    onCopySettingsToVideo = viewModel::copyPhotoSettingsToVideo,
+                    onEnableFaceRecoveryChange = viewModel::setPhotoEnableFaceRecovery,
+                    onFaceStrengthChange = viewModel::setPhotoFaceStrength,
                     onOpenModelsSheet = viewModel::openModelsSheet,
                     onPickPhoto = {
                         photoPicker.launch(
@@ -278,24 +310,33 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                     projectedPlan = projectedExportPlan,
                     videoState = videoState,
                     videoQueue = videoQueue,
-                    selectedPreset = selectedPreset,
-                    scale = videoScale,
-                    polishStrength = polishStrength,
-                    enableRife = enableRife,
-                    sceneCutGuard = sceneCutGuard,
-                    videoCodec = videoCodec,
+                    settings = videoSettings,
+                    customPresets = customPresets,
+                    autopilotBadge = videoAutopilotBadge,
+                    isAutopilotRunning = isVideoAutopilotRunning,
                     isHevcSupported = isHevcSupported,
                     hevcFallbackNotice = hevcFallbackNotice,
-                    bitrateTier = bitrateTier,
-                    enableVideoFaceRecovery = enableVideoFaceRecovery,
-                    videoFaceStrength = videoFaceStrength,
                     isGfpganInstalled = isGfpganInstalled,
-                    thermalAutoPause = thermalAutoPause,
-                    onSelectPreset = viewModel::selectPreset,
+                    onSelectPreset = viewModel::selectVideoPreset,
+                    onSelectCustomPreset = viewModel::selectVideoCustomPreset,
+                    onDeleteCustomPreset = viewModel::deleteCustomPreset,
+                    onCopyCustomPresetJson = { preset ->
+                        clipboard.setText(AnnotatedString(viewModel.exportCustomPresetAsJson(preset)))
+                        viewModel.notifyPresetJsonCopied(preset.name)
+                    },
                     onSelectScale = viewModel::setVideoScale,
-                    onPolishChange = viewModel::setPolishStrength,
+                    onParamsChange = viewModel::updateVideoTopazParams,
+                    onResetToPreset = viewModel::resetVideoParamsToPreset,
+                    onCopyJsonToClipboard = {
+                        clipboard.setText(AnnotatedString(viewModel.exportCurrentTabAsJson(fromVideoTab = true)))
+                        viewModel.notifyPresetJsonCopied()
+                    },
+                    onOpenSavePresetDialog = { showSavePresetDialog = true },
+                    onOpenImportPresetDialog = { showImportPresetDialog = true },
+                    onCopySettingsToPhoto = viewModel::copyVideoSettingsToPhoto,
                     onEnableRifeChange = viewModel::setEnableRife,
                     onSceneCutGuardChange = viewModel::setSceneCutGuard,
+                    onRifeSensitivityChange = viewModel::setRifeSceneCutSensitivity,
                     onSelectCodec = viewModel::setVideoCodec,
                     onSelectBitrateTier = viewModel::setBitrateTier,
                     onEnableVideoFaceRecoveryChange = viewModel::setEnableVideoFaceRecovery,
@@ -312,6 +353,7 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
                     },
+                    onPreviewOneFrame = viewModel::previewVideoFrame,
                     onAddSelectedToQueue = viewModel::addSelectedVideoToQueue,
                     onStartEnhance = {
                         launchWithNotificationPermission {
@@ -350,6 +392,60 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
         )
     }
 
+    if (showSavePresetDialog) {
+        val fromVideo = selectedTab == 1
+        val defaultPresetName = if (fromVideo) {
+            "${videoSettings.preset.displayName} ${videoSettings.scale}x"
+        } else {
+            "${photoSettings.preset.displayName} ${photoSettings.scale}x"
+        }
+        val activeScale = if (fromVideo) videoSettings.scale else photoSettings.scale
+        val activeModel = if (fromVideo) videoSettings.modelAssetPath else photoSettings.modelAssetPath
+        val activeParams = if (fromVideo) videoSettings.topazParams else photoSettings.topazParams
+        val summary = buildString {
+            append("${ModelAssets.displayNameFor(activeModel)} • ${activeScale}x\n")
+            append("Sharpen ${(activeParams.sharpen * 100).roundToInt()}% • ")
+            append("Detail ${(activeParams.recoverDetail * 100).roundToInt()}% • ")
+            append("Denoise ${(activeParams.denoise * 100).roundToInt()}% • ")
+            append("Anti-Halo ${(activeParams.antiHalo * 100).roundToInt()}% • ")
+            append("Grain ${(activeParams.filmGrain * 100).roundToInt()}% • ")
+            append("OrigMix ${(activeParams.originalMix * 100).roundToInt()}%")
+            if (videoSettings.enableRife) {
+                append("\nRIFE 2x FPS (Cut ${(videoSettings.rifeSceneCutSensitivity * 100).roundToInt()}%)")
+            }
+            append(" • ${videoSettings.codec.shortLabel} (${videoSettings.bitrateTier.displayName})")
+        }
+        SaveCustomPresetDialog(
+            defaultName = defaultPresetName,
+            summaryText = summary,
+            jsonPreview = viewModel.exportCurrentTabAsJson(fromVideoTab = fromVideo, previewName = defaultPresetName),
+            onSave = { presetName ->
+                viewModel.saveCustomPreset(presetName, fromVideoTab = fromVideo)
+                showSavePresetDialog = false
+            },
+            onDismiss = { showSavePresetDialog = false }
+        )
+    }
+
+    if (showImportPresetDialog) {
+        val applyToVideo = selectedTab == 1
+        ImportPresetJsonDialog(
+            onImport = { raw -> viewModel.importPresetFromJson(raw, applyToVideoTab = applyToVideo) },
+            onDismiss = { showImportPresetDialog = false }
+        )
+    }
+
+    VideoFramePreviewDialog(
+        previewState = videoFramePreviewState,
+        canStartFullRender = videoState !is VideoUpscaleState.Processing && selectedVideoUri != null,
+        onStartFullRender = {
+            launchWithNotificationPermission {
+                viewModel.startVideoEnhancement()
+            }
+        },
+        onDismiss = viewModel::dismissVideoFramePreview
+    )
+
     previewQueueItem?.let { item ->
         VideoPreviewDialog(
             item = item,
@@ -360,108 +456,23 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
 }
 
 @Composable
-private fun EnhancementControlsCard(
-    selectedPreset: EnhancementPreset,
-    scale: Int,
-    polishStrength: Float,
-    availableScales: List<Int> = listOf(2, 4),
-    onSelectPreset: (EnhancementPreset) -> Unit,
-    onSelectScale: (Int) -> Unit,
-    onPolishChange: (Float) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = "Preset",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                EnhancementPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = preset == selectedPreset,
-                        onClick = { onSelectPreset(preset) },
-                        label = { Text(preset.displayName, maxLines = 1) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            Text(
-                text = selectedPreset.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Scale",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    availableScales.forEach { s ->
-                        FilterChip(
-                            selected = scale == s,
-                            onClick = { onSelectScale(s) },
-                            label = {
-                                Text(if (s == 1) "1x (Orig)" else "${s}x")
-                            }
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Topaz Polish (CAS + Micro-Contrast)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "${(polishStrength * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Slider(
-                value = polishStrength,
-                onValueChange = onPolishChange,
-                valueRange = 0f..1f
-            )
-        }
-    }
-}
-
-@Composable
 private fun PhotoTab(
     uiState: EnhancerUiState,
-    selectedPreset: EnhancementPreset,
-    scale: Int,
-    polishStrength: Float,
-    enableFaceRecovery: Boolean,
-    faceStrength: Float,
+    settings: PhotoStudioSettings,
+    customPresets: List<CustomPreset>,
+    autopilotBadge: String?,
     isGfpganInstalled: Boolean,
     onSelectPreset: (EnhancementPreset) -> Unit,
+    onSelectCustomPreset: (CustomPreset) -> Unit,
+    onDeleteCustomPreset: (String) -> Unit,
+    onCopyCustomPresetJson: (CustomPreset) -> Unit,
     onSelectScale: (Int) -> Unit,
-    onPolishChange: (Float) -> Unit,
+    onParamsChange: ((TopazParams) -> TopazParams) -> Unit,
+    onResetToPreset: () -> Unit,
+    onCopyJsonToClipboard: () -> Unit,
+    onOpenSavePresetDialog: () -> Unit,
+    onOpenImportPresetDialog: () -> Unit,
+    onCopySettingsToVideo: () -> Unit,
     onEnableFaceRecoveryChange: (Boolean) -> Unit,
     onFaceStrengthChange: (Float) -> Unit,
     onOpenModelsSheet: () -> Unit,
@@ -476,16 +487,36 @@ private fun PhotoTab(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                EnhancementControlsCard(
-                    selectedPreset = selectedPreset,
-                    scale = scale,
-                    polishStrength = polishStrength,
+                TopazPresetControlsCard(
+                    selectedPreset = settings.preset,
+                    activeModelAssetPath = settings.modelAssetPath,
+                    scale = settings.scale,
+                    availableScales = listOf(2, 4),
+                    customPresets = customPresets,
+                    activeCustomPresetId = settings.activeCustomPresetId,
+                    autopilotBadge = autopilotBadge,
+                    copyActionLabel = "Copy Settings to Video",
                     onSelectPreset = onSelectPreset,
+                    onSelectCustomPreset = onSelectCustomPreset,
+                    onDeleteCustomPreset = onDeleteCustomPreset,
+                    onCopyCustomPresetJson = onCopyCustomPresetJson,
                     onSelectScale = onSelectScale,
-                    onPolishChange = onPolishChange
+                    onOpenSavePresetDialog = onOpenSavePresetDialog,
+                    onOpenImportPresetDialog = onOpenImportPresetDialog,
+                    onCopySettingsToOtherTab = onCopySettingsToVideo
+                )
+
+                TopazStudioParametersCard(
+                    params = settings.topazParams,
+                    faceStrength = settings.faceStrength,
+                    isVideoTab = false,
+                    onParamsChange = onParamsChange,
+                    onFaceStrengthChange = onFaceStrengthChange,
+                    onResetToPreset = onResetToPreset,
+                    onCopyJsonToClipboard = onCopyJsonToClipboard
                 )
 
                 Card(
@@ -506,7 +537,11 @@ private fun PhotoTab(
                                 )
                                 Text(
                                     text = if (isGfpganInstalled) {
-                                        "Offline AI face restoration with feathered blending"
+                                        if (settings.enableFaceRecovery) {
+                                            "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
+                                        } else {
+                                            "Offline AI face restoration with feathered blending"
+                                        }
                                     } else {
                                         "Requires GFPGAN v1.4 model (~324 MB)"
                                     },
@@ -519,12 +554,12 @@ private fun PhotoTab(
                                 )
                             }
                             Switch(
-                                checked = enableFaceRecovery,
+                                checked = settings.enableFaceRecovery,
                                 onCheckedChange = onEnableFaceRecoveryChange
                             )
                         }
 
-                        if (enableFaceRecovery && !isGfpganInstalled) {
+                        if (settings.enableFaceRecovery && !isGfpganInstalled) {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
                                 onClick = onOpenModelsSheet,
@@ -532,30 +567,6 @@ private fun PhotoTab(
                             ) {
                                 Text("Download GFPGAN Model in Models")
                             }
-                        }
-
-                        if (enableFaceRecovery) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Face Strength",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${(faceStrength * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = faceStrength,
-                                onValueChange = onFaceStrengthChange,
-                                valueRange = 0f..1f
-                            )
                         }
                     }
                 }
@@ -568,7 +579,7 @@ private fun PhotoTab(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Tiled NCNN-Vulkan inference + GFPGAN face recovery + FidelityFX CAS polish. Zero cloud uploads.",
+                    text = "Tiled NCNN-Vulkan inference + GFPGAN face recovery + Topaz Studio DSP engine. Zero cloud uploads.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -636,7 +647,15 @@ private fun PhotoTab(
                         .weight(1f)
                         .fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                uiState.autopilotBadge?.let { badge ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
                 val faceSuffix = if (uiState.facesRestored > 0) {
                     " • ${uiState.facesRestored} face(s) restored"
                 } else {
@@ -716,24 +735,27 @@ private fun VideoTab(
     projectedPlan: ResolvedEncoderPlan?,
     videoState: VideoUpscaleState,
     videoQueue: List<VideoQueueItem>,
-    selectedPreset: EnhancementPreset,
-    scale: Int,
-    polishStrength: Float,
-    enableRife: Boolean,
-    sceneCutGuard: Boolean,
-    videoCodec: VideoCodecOption,
+    settings: VideoStudioSettings,
+    customPresets: List<CustomPreset>,
+    autopilotBadge: String?,
+    isAutopilotRunning: Boolean,
     isHevcSupported: Boolean,
     hevcFallbackNotice: String?,
-    bitrateTier: BitrateTier,
-    enableVideoFaceRecovery: Boolean,
-    videoFaceStrength: Float,
     isGfpganInstalled: Boolean,
-    thermalAutoPause: Boolean,
     onSelectPreset: (EnhancementPreset) -> Unit,
+    onSelectCustomPreset: (CustomPreset) -> Unit,
+    onDeleteCustomPreset: (String) -> Unit,
+    onCopyCustomPresetJson: (CustomPreset) -> Unit,
     onSelectScale: (Int) -> Unit,
-    onPolishChange: (Float) -> Unit,
+    onParamsChange: ((TopazParams) -> TopazParams) -> Unit,
+    onResetToPreset: () -> Unit,
+    onCopyJsonToClipboard: () -> Unit,
+    onOpenSavePresetDialog: () -> Unit,
+    onOpenImportPresetDialog: () -> Unit,
+    onCopySettingsToPhoto: () -> Unit,
     onEnableRifeChange: (Boolean) -> Unit,
     onSceneCutGuardChange: (Boolean) -> Unit,
+    onRifeSensitivityChange: (Float) -> Unit,
     onSelectCodec: (VideoCodecOption) -> Unit,
     onSelectBitrateTier: (BitrateTier) -> Unit,
     onEnableVideoFaceRecoveryChange: (Boolean) -> Unit,
@@ -742,6 +764,7 @@ private fun VideoTab(
     onOpenModelsSheet: () -> Unit,
     onPickVideo: () -> Unit,
     onPickMultipleVideos: () -> Unit,
+    onPreviewOneFrame: () -> Unit,
     onAddSelectedToQueue: () -> Unit,
     onStartEnhance: () -> Unit,
     onStartQueue: () -> Unit,
@@ -768,14 +791,38 @@ private fun VideoTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        EnhancementControlsCard(
-            selectedPreset = selectedPreset,
-            scale = scale,
-            polishStrength = polishStrength,
+        TopazPresetControlsCard(
+            selectedPreset = settings.preset,
+            activeModelAssetPath = settings.modelAssetPath,
+            scale = settings.scale,
             availableScales = listOf(1, 2, 4),
+            customPresets = customPresets,
+            activeCustomPresetId = settings.activeCustomPresetId,
+            autopilotBadge = autopilotBadge,
+            isAutopilotRunning = isAutopilotRunning,
+            copyActionLabel = "Copy Settings to Photo",
             onSelectPreset = onSelectPreset,
+            onSelectCustomPreset = onSelectCustomPreset,
+            onDeleteCustomPreset = onDeleteCustomPreset,
+            onCopyCustomPresetJson = onCopyCustomPresetJson,
             onSelectScale = onSelectScale,
-            onPolishChange = onPolishChange
+            onOpenSavePresetDialog = onOpenSavePresetDialog,
+            onOpenImportPresetDialog = onOpenImportPresetDialog,
+            onCopySettingsToOtherTab = onCopySettingsToPhoto
+        )
+
+        TopazStudioParametersCard(
+            params = settings.topazParams,
+            faceStrength = settings.faceStrength,
+            isVideoTab = true,
+            rifeSceneCutSensitivity = settings.rifeSceneCutSensitivity,
+            enableRife = settings.enableRife,
+            sceneCutGuard = settings.sceneCutGuard,
+            onParamsChange = onParamsChange,
+            onFaceStrengthChange = onVideoFaceStrengthChange,
+            onRifeSensitivityChange = onRifeSensitivityChange,
+            onResetToPreset = onResetToPreset,
+            onCopyJsonToClipboard = onCopyJsonToClipboard
         )
 
         // Smooth Motion (RIFE) Card
@@ -795,13 +842,13 @@ private fun VideoTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = !enableRife,
+                        selected = !settings.enableRife,
                         onClick = { onEnableRifeChange(false) },
                         label = { Text("Off (Original FPS)", maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
-                        selected = enableRife,
+                        selected = settings.enableRife,
                         onClick = { onEnableRifeChange(true) },
                         label = { Text("2x FPS / Smooth 60fps", maxLines = 1) },
                         modifier = Modifier.weight(1f)
@@ -817,7 +864,7 @@ private fun VideoTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Scene-Cut Guard",
+                            text = "Scene-Cut Guard (${(settings.rifeSceneCutSensitivity * 100f).roundToInt()}%)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -828,18 +875,18 @@ private fun VideoTab(
                         )
                     }
                     Switch(
-                        checked = sceneCutGuard,
+                        checked = settings.sceneCutGuard,
                         onCheckedChange = { onSceneCutGuardChange(it) },
-                        enabled = enableRife
+                        enabled = settings.enableRife
                     )
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
                 val modeSummary = when {
-                    scale == 1 && enableRife -> "Mode: Smooth 60fps Only (1x • skips Real-ESRGAN for fast RIFE + CAS polish)"
-                    scale > 1 && enableRife -> "Mode: Upscale (${scale}x) + Smooth 60fps (RIFE at 1x first, then Real-ESRGAN)"
-                    scale == 1 && !enableRife -> "Mode: 1x CAS Polish Only (enable Smooth Motion for 60fps)"
-                    else -> "Mode: Upscale Only (${scale}x)"
+                    settings.scale == 1 && settings.enableRife -> "Mode: Smooth 60fps Only (1x • skips Real-ESRGAN for fast RIFE + Studio DSP)"
+                    settings.scale > 1 && settings.enableRife -> "Mode: Upscale (${settings.scale}x) + Smooth 60fps (RIFE at 1x first, then Real-ESRGAN)"
+                    settings.scale == 1 && !settings.enableRife -> "Mode: 1x Topaz Studio DSP Only (enable Smooth Motion for 60fps)"
+                    else -> "Mode: Upscale Only (${settings.scale}x)"
                 }
                 Text(
                     text = modeSummary,
@@ -872,7 +919,7 @@ private fun VideoTab(
                 ) {
                     VideoCodecOption.entries.forEach { codec ->
                         FilterChip(
-                            selected = videoCodec == codec,
+                            selected = settings.codec == codec,
                             onClick = { onSelectCodec(codec) },
                             label = { Text(codec.displayName, maxLines = 1) },
                             modifier = Modifier.weight(1f)
@@ -905,7 +952,7 @@ private fun VideoTab(
                 ) {
                     BitrateTier.entries.forEach { tier ->
                         FilterChip(
-                            selected = bitrateTier == tier,
+                            selected = settings.bitrateTier == tier,
                             onClick = { onSelectBitrateTier(tier) },
                             label = { Text(tier.displayName, maxLines = 1) },
                             modifier = Modifier.weight(1f)
@@ -913,7 +960,7 @@ private fun VideoTab(
                     }
                 }
                 Text(
-                    text = bitrateTier.description,
+                    text = settings.bitrateTier.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -939,7 +986,11 @@ private fun VideoTab(
                         )
                         Text(
                             text = if (isGfpganInstalled) {
-                                "Slower per frame — best for short portrait clips."
+                                if (settings.enableFaceRecovery) {
+                                    "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
+                                } else {
+                                    "Slower per frame — best for short portrait clips."
+                                }
                             } else {
                                 "Requires GFPGAN v1.4 model (~324 MB) • Slower per frame"
                             },
@@ -952,12 +1003,12 @@ private fun VideoTab(
                         )
                     }
                     Switch(
-                        checked = enableVideoFaceRecovery,
+                        checked = settings.enableFaceRecovery,
                         onCheckedChange = onEnableVideoFaceRecoveryChange
                     )
                 }
 
-                if (enableVideoFaceRecovery && !isGfpganInstalled) {
+                if (settings.enableFaceRecovery && !isGfpganInstalled) {
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = onOpenModelsSheet,
@@ -965,30 +1016,6 @@ private fun VideoTab(
                     ) {
                         Text("Download GFPGAN Model in Models")
                     }
-                }
-
-                if (enableVideoFaceRecovery) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Face Strength",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${(videoFaceStrength * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Slider(
-                        value = videoFaceStrength,
-                        onValueChange = onVideoFaceStrengthChange,
-                        valueRange = 0f..1f
-                    )
                 }
             }
         }
@@ -1018,7 +1045,7 @@ private fun VideoTab(
                     )
                 }
                 Switch(
-                    checked = thermalAutoPause,
+                    checked = settings.thermalAutoPause,
                     onCheckedChange = onThermalAutoPauseChange
                 )
             }
@@ -1049,15 +1076,15 @@ private fun VideoTab(
 
         // Projected Output Summary Card
         if (metadata != null) {
-            val outW = projectedPlan?.outDisplayWidth ?: (metadata.width * scale)
-            val outH = projectedPlan?.outDisplayHeight ?: (metadata.height * scale)
+            val outW = projectedPlan?.outDisplayWidth ?: (metadata.width * settings.scale)
+            val outH = projectedPlan?.outDisplayHeight ?: (metadata.height * settings.scale)
             val inResLabel = formatResolutionLabel(metadata.width, metadata.height)
             val outResLabel = formatResolutionLabel(outW, outH)
             val inFpsInt = metadata.fps.roundToInt().coerceAtLeast(1)
-            val outFps = if (enableRife) metadata.fps * 2f else metadata.fps
+            val outFps = if (settings.enableRife) metadata.fps * 2f else metadata.fps
             val outFpsInt = outFps.roundToInt().coerceAtLeast(1)
-            val projectedOutFrames = if (enableRife) max(1, metadata.estimatedFrames * 2 - 1) else metadata.estimatedFrames
-            val codecLabel = projectedPlan?.effectiveCodec?.shortLabel ?: videoCodec.shortLabel
+            val projectedOutFrames = if (settings.enableRife) max(1, metadata.estimatedFrames * 2 - 1) else metadata.estimatedFrames
+            val codecLabel = projectedPlan?.effectiveCodec?.shortLabel ?: settings.codec.shortLabel
             val bitrateMbps = (projectedPlan?.bitrateBps ?: 0) / 1_000_000f
             val estSizeMb = (projectedPlan?.estimatedSizeBytes ?: 0L) / (1024f * 1024f)
 
@@ -1119,7 +1146,7 @@ private fun VideoTab(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
-                    if (enableRife && metadata.fps >= 55f) {
+                    if (settings.enableRife && metadata.fps >= 55f) {
                         Text(
                             text = "Source is already ~${inFpsInt}fps — 2x FPS will output ~${outFpsInt}fps slow-mo/high-FPS",
                             style = MaterialTheme.typography.bodySmall,
@@ -1130,29 +1157,38 @@ private fun VideoTab(
             }
         }
 
-        // Action Buttons for Single Video / Queue
+        // Action Buttons for 1-Frame Preview, Single Video & Queue
         if (selectedVideoUri != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (!isProcessing && pendingCount == 0) {
-                    Button(
-                        onClick = onStartEnhance,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Enhance Video Offline", maxLines = 1)
-                    }
+                OutlinedButton(
+                    onClick = onPreviewOneFrame,
+                    enabled = !isProcessing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Preview 1 Frame", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onAddSelectedToQueue,
-                    modifier = if (!isProcessing && pendingCount == 0) Modifier else Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Add to Queue", maxLines = 1)
+                }
+            }
+            if (!isProcessing && pendingCount == 0) {
+                Button(
+                    onClick = onStartEnhance,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Enhance Video Offline", maxLines = 1)
                 }
             }
         }

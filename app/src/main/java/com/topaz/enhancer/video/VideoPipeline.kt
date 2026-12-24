@@ -11,6 +11,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.util.Log
 import com.topaz.enhancer.BitrateTier
+import com.topaz.enhancer.TopazParams
 import com.topaz.enhancer.VideoCodecOption
 import com.topaz.enhancer.VideoMetadata
 import com.topaz.enhancer.face.FaceRecoveryPipeline
@@ -159,7 +160,7 @@ class VideoPipeline(private val context: Context) {
         outputFile: File,
         modelAssetPath: String,
         scale: Int,
-        polishStrength: Float,
+        topazParams: TopazParams = TopazParams(),
         enableRife: Boolean,
         sceneCutThreshold: Float,
         codecOption: VideoCodecOption = VideoCodecOption.H264,
@@ -470,18 +471,20 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 val activeFaceSession = faceSession
-                val deferPolishAfterFaces = activeFaceSession != null && polishStrength > 0.001f
-                val upscalePolish = if (deferPolishAfterFaces) 0f else polishStrength
+                val effectiveParams = topazParams.clamped()
+                val hasPolish = !effectiveParams.isNoOp()
+                val deferPolish = hasPolish && (activeFaceSession != null || needsResizeToEncoder)
+                val upscaleParams = if (deferPolish) TopazParams.NONE else effectiveParams
 
                 if (needUpscaler) {
                     val targetBuf = if (needsResizeToEncoder) upscaledRgba else outRgba
-                    val res = upscaler.nativeUpscaleRgba(
-                        rgba,
-                        inWidth,
-                        inHeight,
-                        targetBuf,
-                        upscalePolish,
-                        scale
+                    val res = upscaler.upscaleRgba(
+                        inRgba = rgba,
+                        width = inWidth,
+                        height = inHeight,
+                        outRgba = targetBuf,
+                        params = upscaleParams,
+                        scale = scale
                     ) { tilePct ->
                         onProgress(
                             outFrameCount,
@@ -503,8 +506,8 @@ class VideoPipeline(private val context: Context) {
                     } else {
                         System.arraycopy(rgba, 0, outRgba, 0, outRgba.size)
                     }
-                    if (!deferPolishAfterFaces && polishStrength > 0.001f) {
-                        upscaler.nativePolishRgba(outRgba, outWidth, outHeight, polishStrength)
+                    if (!deferPolish && hasPolish) {
+                        upscaler.polishRgba(outRgba, outWidth, outHeight, effectiveParams, rgba, inWidth, inHeight)
                     }
                 }
 
@@ -519,9 +522,10 @@ class VideoPipeline(private val context: Context) {
                         height = outHeight,
                         forceDetect = forceFaceDetect
                     )
-                    if (deferPolishAfterFaces) {
-                        upscaler.nativePolishRgba(outRgba, outWidth, outHeight, polishStrength)
-                    }
+                }
+
+                if (deferPolish && hasPolish) {
+                    upscaler.polishRgba(outRgba, outWidth, outHeight, effectiveParams, rgba, inWidth, inHeight)
                 }
 
                 if (cancelFlag.get()) {

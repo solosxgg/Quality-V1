@@ -7,6 +7,7 @@
 #include <string>
 
 #include "net.h"
+#include "topaz_polish.h"
 
 namespace topaz {
 
@@ -32,6 +33,22 @@ public:
         int width,
         int height,
         uint8_t* outRgba,
+        int tileSize,
+        int pad,
+        const std::function<void(int)>& onProgress,
+        std::atomic<bool>& cancelFlag
+    );
+
+    // Scaled 1x/2x/4x upscaling + TopazParams polish on RGBA8888 buffers.
+    // outRgba must be pre-allocated with size (width * scale) * (height * scale) * 4 bytes.
+    // Returns: 0 = success, 1 = cancelled, -1 = error
+    int upscaleScaledRgba(
+        const uint8_t* inRgba,
+        int width,
+        int height,
+        uint8_t* outRgba,
+        int scale,
+        const TopazParams& params,
         int tileSize,
         int pad,
         const std::function<void(int)>& onProgress,
