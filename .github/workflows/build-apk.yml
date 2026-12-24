@@ -27,7 +27,25 @@ jobs:
         run: chmod +x scripts/setup_deps.sh && ./scripts/setup_deps.sh
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee /tmp/build.log
+
+      - name: Print Build Error Summary
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f /tmp/build.log ]; then
+            {
+              echo "### Build Error Summary"
+              echo '```'
+              grep -E '(^e: |: error:|FAILED)' /tmp/build.log | head -n 100 || true
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No /tmp/build.log found." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

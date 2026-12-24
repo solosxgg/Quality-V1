@@ -45,6 +45,401 @@ class FaceRecoveryPipeline {
 
         // Serializes access to the native singleton GFPGAN instance between Photo and Video jobs.
         private val nativeRestorerMutex = Mutex()
+
+        private data class CropQuad(val first: Int, val second: Int, val third: Int, val fourth: Int)
+
+        private data class RotatedRgba(val rgba: ByteArray, val width: Int, val height: Int)
+
+        private suspend fun detectBoxesFromRgba(
+            detector: FaceDetector,
+            frameRgba: ByteArray,
+            fullW: Int,
+            fullH: Int,
+            rotationDegrees: Int
+        ): List<RectF> {
+            val longest = max(fullW, fullH)
+            val detRatio = if (longest > VIDEO_DETECTION_MAX_EDGE) {
+                VIDEO_DETECTION_MAX_EDGE.toFloat() / longest.toFloat()
+            } else {
+                1.0f
+            }
+            val detW = (fullW * detRatio).roundToInt().coerceAtLeast(1)
+            val detH = (fullH * detRatio).roundToInt().coerceAtLeast(1)
+
+            val detPixels = IntArray(detW * detH)
+            val stepX = fullW.toFloat() / detW.toFloat()
+            val stepY = fullH.toFloat() / detH.toFloat()
+
+            for (dy in 0 until detH) {
+                val sy = (dy * stepY).toInt().coerceIn(0, fullH - 1)
+                val srcRow = sy * fullW
+                val dstRow = dy * detW
+                for (dx in 0 until detW) {
+                    val sx = (dx * stepX).toInt().coerceIn(0, fullW - 1)
+                    val base = (srcRow + sx) * 4
+                    val r = frameRgba[base].toInt() and 0xFF
+                    val g = frameRgba[base + 1].toInt() and 0xFF
+                    val b = frameRgba[base + 2].toInt() and 0xFF
+                    detPixels[dstRow + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+
+            val rawDetBitmap = Bitmap.createBitmap(detPixels, detW, detH, Bitmap.Config.ARGB_8888)
+            val normRot = ((rotationDegrees % 360) + 360) % 360
+            val uprightBitmap: Bitmap
+            if (normRot != 0) {
+                val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
+                uprightBitmap = Bitmap.createBitmap(rawDetBitmap, 0, 0, detW, detH, matrix, true)
+                rawDetBitmap.recycle()
+            } else {
+                uprightBitmap = rawDetBitmap
+            }
+
+            return try {
+                val inputImage = InputImage.fromBitmap(uprightBitmap, 0)
+                val faces: List<Face> = detector.process(inputImage).awaitTask()
+                val uprightW = uprightBitmap.width.toFloat()
+                val uprightH = uprightBitmap.height.toFloat()
+                val fullUprightW = if (normRot == 90 || normRot == 270) fullH.toFloat() else fullW.toFloat()
+                val fullUprightH = if (normRot == 90 || normRot == 270) fullW.toFloat() else fullH.toFloat()
+                val scaleX = fullUprightW / uprightW
+                val scaleY = fullUprightH / uprightH
+
+                faces.mapNotNull { face ->
+                    val b = face.boundingBox
+                    val uprightRect = RectF(
+                        (b.left * scaleX).coerceIn(0f, fullUprightW),
+                        (b.top * scaleY).coerceIn(0f, fullUprightH),
+                        (b.right * scaleX).coerceIn(0f, fullUprightW),
+                        (b.bottom * scaleY).coerceIn(0f, fullUprightH)
+                    )
+                    val codedRect = mapUprightRectToCoded(uprightRect, fullW, fullH, normRot)
+                    if (codedRect.width() >= 8f && codedRect.height() >= 8f) codedRect else null
+                }.sortedBy { it.left }
+            } finally {
+                uprightBitmap.recycle()
+            }
+        }
+
+        private fun mapUprightRectToCoded(
+            upright: RectF,
+            fullW: Int,
+            fullH: Int,
+            normRot: Int
+        ): RectF {
+            return when (normRot) {
+                90 -> RectF(
+                    upright.top.coerceIn(0f, fullW.toFloat()),
+                    (fullH - upright.right).coerceIn(0f, fullH.toFloat()),
+                    upright.bottom.coerceIn(0f, fullW.toFloat()),
+                    (fullH - upright.left).coerceIn(0f, fullH.toFloat())
+                )
+                180 -> RectF(
+                    (fullW - upright.right).coerceIn(0f, fullW.toFloat()),
+                    (fullH - upright.bottom).coerceIn(0f, fullH.toFloat()),
+                    (fullW - upright.left).coerceIn(0f, fullW.toFloat()),
+                    (fullH - upright.top).coerceIn(0f, fullH.toFloat())
+                )
+                270 -> RectF(
+                    (fullW - upright.bottom).coerceIn(0f, fullW.toFloat()),
+                    upright.left.coerceIn(0f, fullH.toFloat()),
+                    (fullW - upright.top).coerceIn(0f, fullW.toFloat()),
+                    upright.right.coerceIn(0f, fullH.toFloat())
+                )
+                else -> upright
+            }
+        }
+
+        private fun extractCropRgba(
+            frameRgba: ByteArray,
+            frameW: Int,
+            x0: Int,
+            y0: Int,
+            cropW: Int,
+            cropH: Int
+        ): ByteArray {
+            val out = ByteArray(cropW * cropH * 4)
+            val rowBytes = cropW * 4
+            for (y in 0 until cropH) {
+                val srcOffset = ((y0 + y) * frameW + x0) * 4
+                val dstOffset = y * rowBytes
+                System.arraycopy(frameRgba, srcOffset, out, dstOffset, rowBytes)
+            }
+            return out
+        }
+
+        private fun rotateRgba(
+            src: ByteArray,
+            w: Int,
+            h: Int,
+            rotationDegrees: Int
+        ): RotatedRgba {
+            val rot = ((rotationDegrees % 360) + 360) % 360
+            if (rot == 0) return RotatedRgba(src, w, h)
+
+            return when (rot) {
+                90 -> {
+                    val outW = h
+                    val outH = w
+                    val out = ByteArray(outW * outH * 4)
+                    for (y in 0 until h) {
+                        val dstX = h - 1 - y
+                        for (x in 0 until w) {
+                            val srcIdx = (y * w + x) * 4
+                            val dstIdx = (x * outW + dstX) * 4
+                            out[dstIdx] = src[srcIdx]
+                            out[dstIdx + 1] = src[srcIdx + 1]
+                            out[dstIdx + 2] = src[srcIdx + 2]
+                            out[dstIdx + 3] = src[srcIdx + 3]
+                        }
+                    }
+                    RotatedRgba(out, outW, outH)
+                }
+                180 -> {
+                    val out = ByteArray(w * h * 4)
+                    for (y in 0 until h) {
+                        val dstY = h - 1 - y
+                        for (x in 0 until w) {
+                            val dstX = w - 1 - x
+                            val srcIdx = (y * w + x) * 4
+                            val dstIdx = (dstY * w + dstX) * 4
+                            out[dstIdx] = src[srcIdx]
+                            out[dstIdx + 1] = src[srcIdx + 1]
+                            out[dstIdx + 2] = src[srcIdx + 2]
+                            out[dstIdx + 3] = src[srcIdx + 3]
+                        }
+                    }
+                    RotatedRgba(out, w, h)
+                }
+                270 -> {
+                    val outW = h
+                    val outH = w
+                    val out = ByteArray(outW * outH * 4)
+                    for (y in 0 until h) {
+                        val dstX = y
+                        for (x in 0 until w) {
+                            val dstY = w - 1 - x
+                            val srcIdx = (y * w + x) * 4
+                            val dstIdx = (dstY * outW + dstX) * 4
+                            out[dstIdx] = src[srcIdx]
+                            out[dstIdx + 1] = src[srcIdx + 1]
+                            out[dstIdx + 2] = src[srcIdx + 2]
+                            out[dstIdx + 3] = src[srcIdx + 3]
+                        }
+                    }
+                    RotatedRgba(out, outW, outH)
+                }
+                else -> RotatedRgba(src, w, h)
+            }
+        }
+
+        private fun expandAndClampCropRect(box: RectF, fullW: Int, fullH: Int): CropQuad? {
+            val cx = (box.left + box.right) * 0.5f
+            val cy = (box.top + box.bottom) * 0.5f
+            val side = (max(box.width(), box.height()) * CROP_EXPANSION_FACTOR)
+                .roundToInt()
+                .coerceAtLeast(MIN_CROP_SIZE_PX)
+            val half = side * 0.5f
+
+            val x0 = (cx - half).roundToInt().coerceIn(0, fullW)
+            val y0 = (cy - half).roundToInt().coerceIn(0, fullH)
+            val x1 = (cx + half).roundToInt().coerceIn(0, fullW)
+            val y1 = (cy + half).roundToInt().coerceIn(0, fullH)
+
+            val cropW = x1 - x0
+            val cropH = y1 - y0
+            if (cropW < MIN_CROP_SIZE_PX || cropH < MIN_CROP_SIZE_PX) {
+                return null
+            }
+            return CropQuad(x0, y0, cropW, cropH)
+        }
+
+        private suspend fun detectFaceBoxes(
+            sourceBitmap: Bitmap,
+            fullW: Int,
+            fullH: Int
+        ): List<RectF> {
+            val longest = max(fullW, fullH)
+            val detBitmap: Bitmap
+            val createdScaled: Boolean
+            if (longest > DETECTION_MAX_EDGE) {
+                val ratio = DETECTION_MAX_EDGE.toFloat() / longest.toFloat()
+                val detW = (fullW * ratio).roundToInt().coerceAtLeast(1)
+                val detH = (fullH * ratio).roundToInt().coerceAtLeast(1)
+                detBitmap = Bitmap.createScaledBitmap(sourceBitmap, detW, detH, true)
+                createdScaled = true
+            } else {
+                detBitmap = sourceBitmap
+                createdScaled = false
+            }
+
+            val scaleX = fullW.toFloat() / detBitmap.width.toFloat()
+            val scaleY = fullH.toFloat() / detBitmap.height.toFloat()
+
+            val options = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setMinFaceSize(0.05f)
+                .build()
+            val detector = FaceDetection.getClient(options)
+
+            return try {
+                val inputImage = InputImage.fromBitmap(detBitmap, 0)
+                val faces: List<Face> = detector.process(inputImage).awaitTask()
+                faces.mapNotNull { face ->
+                    val b = face.boundingBox
+                    val mapped = RectF(
+                        (b.left * scaleX).coerceIn(0f, fullW.toFloat()),
+                        (b.top * scaleY).coerceIn(0f, fullH.toFloat()),
+                        (b.right * scaleX).coerceIn(0f, fullW.toFloat()),
+                        (b.bottom * scaleY).coerceIn(0f, fullH.toFloat())
+                    )
+                    if (mapped.width() >= 8f && mapped.height() >= 8f) mapped else null
+                }.sortedBy { it.left }
+            } finally {
+                detector.close()
+                if (createdScaled) {
+                    detBitmap.recycle()
+                }
+            }
+        }
+
+        private fun blendWithEllipticalFeather(
+            dstArgb: IntArray,
+            restoredRgba: ByteArray,
+            width: Int,
+            height: Int,
+            faceStrength: Float
+        ) {
+            val invHalfW = 2.0f / width.toFloat()
+            val invHalfH = 2.0f / height.toFloat()
+            val centerX = (width - 1) * 0.5f
+            val centerY = (height - 1) * 0.5f
+            val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
+            val pi = Math.PI.toFloat()
+
+            for (y in 0 until height) {
+                val ny = (y - centerY) * invHalfH
+                val nySq = ny * ny
+                val rowOffset = y * width
+
+                for (x in 0 until width) {
+                    val nx = (x - centerX) * invHalfW
+                    val r = sqrt(nx * nx + nySq)
+
+                    if (r >= FEATHER_OUTER_RADIUS) {
+                        continue
+                    }
+
+                    val feather = if (r <= FEATHER_INNER_RADIUS) {
+                        1.0f
+                    } else {
+                        val t = (r - FEATHER_INNER_RADIUS) / featherSpan
+                        0.5f * (1.0f + cos(pi * t))
+                    }
+
+                    val alpha = (feather * faceStrength).coerceIn(0f, 1f)
+                    if (alpha <= 0.001f) continue
+
+                    val idx = rowOffset + x
+                    val byteIdx = idx * 4
+
+                    val orig = dstArgb[idx]
+                    val origA = (orig ushr 24) and 0xFF
+                    val origR = (orig ushr 16) and 0xFF
+                    val origG = (orig ushr 8) and 0xFF
+                    val origB = orig and 0xFF
+
+                    val restR = restoredRgba[byteIdx + 0].toInt() and 0xFF
+                    val restG = restoredRgba[byteIdx + 1].toInt() and 0xFF
+                    val restB = restoredRgba[byteIdx + 2].toInt() and 0xFF
+
+                    val outR = (origR + (restR - origR) * alpha).roundToInt().coerceIn(0, 255)
+                    val outG = (origG + (restG - origG) * alpha).roundToInt().coerceIn(0, 255)
+                    val outB = (origB + (restB - origB) * alpha).roundToInt().coerceIn(0, 255)
+
+                    dstArgb[idx] = (origA shl 24) or (outR shl 16) or (outG shl 8) or outB
+                }
+            }
+        }
+
+        private fun blendRgbaWithEllipticalFeather(
+            frameRgba: ByteArray,
+            frameW: Int,
+            x0: Int,
+            y0: Int,
+            cropW: Int,
+            cropH: Int,
+            restoredRgba: ByteArray,
+            faceStrength: Float
+        ) {
+            if (frameW <= 0 || cropW <= 0 || cropH <= 0) return
+            val frameH = frameRgba.size / (frameW * 4)
+            if (frameH <= 0) return
+            val strength = faceStrength.coerceIn(0f, 1f)
+            if (strength <= 0.001f) return
+
+            val invHalfW = 2.0f / cropW.toFloat()
+            val invHalfH = 2.0f / cropH.toFloat()
+            val centerX = (cropW - 1) * 0.5f
+            val centerY = (cropH - 1) * 0.5f
+            val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
+            val pi = Math.PI.toFloat()
+
+            for (y in 0 until cropH) {
+                val fy = y0 + y
+                if (fy < 0 || fy >= frameH) continue
+                val ny = (y - centerY) * invHalfH
+                val nySq = ny * ny
+                val frameRowStart = (fy * frameW + x0) * 4
+                val cropRowStart = y * cropW * 4
+
+                for (x in 0 until cropW) {
+                    val fx = x0 + x
+                    if (fx < 0 || fx >= frameW) continue
+                    val nx = (x - centerX) * invHalfW
+                    val r = sqrt(nx * nx + nySq)
+                    if (r >= FEATHER_OUTER_RADIUS) continue
+
+                    val feather = if (r <= FEATHER_INNER_RADIUS) {
+                        1.0f
+                    } else {
+                        val t = (r - FEATHER_INNER_RADIUS) / featherSpan
+                        0.5f * (1.0f + cos(pi * t))
+                    }
+
+                    val alpha = (feather * strength).coerceIn(0f, 1f)
+                    if (alpha <= 0.001f) continue
+
+                    val fIdx = frameRowStart + x * 4
+                    val cIdx = cropRowStart + x * 4
+                    if (fIdx < 0 || fIdx + 2 >= frameRgba.size || cIdx + 2 >= restoredRgba.size) continue
+
+                    val origR = frameRgba[fIdx].toInt() and 0xFF
+                    val origG = frameRgba[fIdx + 1].toInt() and 0xFF
+                    val origB = frameRgba[fIdx + 2].toInt() and 0xFF
+
+                    val restR = restoredRgba[cIdx].toInt() and 0xFF
+                    val restG = restoredRgba[cIdx + 1].toInt() and 0xFF
+                    val restB = restoredRgba[cIdx + 2].toInt() and 0xFF
+
+                    frameRgba[fIdx] = (origR + (restR - origR) * alpha).roundToInt().coerceIn(0, 255).toByte()
+                    frameRgba[fIdx + 1] = (origG + (restG - origG) * alpha).roundToInt().coerceIn(0, 255).toByte()
+                    frameRgba[fIdx + 2] = (origB + (restB - origB) * alpha).roundToInt().coerceIn(0, 255).toByte()
+                }
+            }
+        }
+
+        private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+            addOnSuccessListener { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+            addOnFailureListener { exc ->
+                if (cont.isActive) cont.resumeWithException(exc)
+            }
+            addOnCanceledListener {
+                cont.cancel()
+            }
+        }
     }
 
     suspend fun restoreFaces(
@@ -282,387 +677,5 @@ class FaceRecoveryPipeline {
             rotationDegrees = rotationDegrees,
             detectIntervalFrames = detectIntervalFrames.coerceAtLeast(1)
         )
-    }
-
-    private suspend fun detectBoxesFromRgba(
-        detector: FaceDetector,
-        frameRgba: ByteArray,
-        fullW: Int,
-        fullH: Int,
-        rotationDegrees: Int
-    ): List<RectF> {
-        val longest = max(fullW, fullH)
-        val detRatio = if (longest > VIDEO_DETECTION_MAX_EDGE) {
-            VIDEO_DETECTION_MAX_EDGE.toFloat() / longest.toFloat()
-        } else {
-            1.0f
-        }
-        val detW = (fullW * detRatio).roundToInt().coerceAtLeast(1)
-        val detH = (fullH * detRatio).roundToInt().coerceAtLeast(1)
-
-        val detPixels = IntArray(detW * detH)
-        val stepX = fullW.toFloat() / detW.toFloat()
-        val stepY = fullH.toFloat() / detH.toFloat()
-
-        for (dy in 0 until detH) {
-            val sy = (dy * stepY).toInt().coerceIn(0, fullH - 1)
-            val srcRow = sy * fullW
-            val dstRow = dy * detW
-            for (dx in 0 until detW) {
-                val sx = (dx * stepX).toInt().coerceIn(0, fullW - 1)
-                val base = (srcRow + sx) * 4
-                val r = frameRgba[base].toInt() and 0xFF
-                val g = frameRgba[base + 1].toInt() and 0xFF
-                val b = frameRgba[base + 2].toInt() and 0xFF
-                detPixels[dstRow + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            }
-        }
-
-        val rawDetBitmap = Bitmap.createBitmap(detPixels, detW, detH, Bitmap.Config.ARGB_8888)
-        val normRot = ((rotationDegrees % 360) + 360) % 360
-        val uprightBitmap: Bitmap
-        if (normRot != 0) {
-            val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
-            uprightBitmap = Bitmap.createBitmap(rawDetBitmap, 0, 0, detW, detH, matrix, true)
-            rawDetBitmap.recycle()
-        } else {
-            uprightBitmap = rawDetBitmap
-        }
-
-        return try {
-            val inputImage = InputImage.fromBitmap(uprightBitmap, 0)
-            val faces: List<Face> = detector.process(inputImage).awaitTask()
-            val uprightW = uprightBitmap.width.toFloat()
-            val uprightH = uprightBitmap.height.toFloat()
-            val fullUprightW = if (normRot == 90 || normRot == 270) fullH.toFloat() else fullW.toFloat()
-            val fullUprightH = if (normRot == 90 || normRot == 270) fullW.toFloat() else fullH.toFloat()
-            val scaleX = fullUprightW / uprightW
-            val scaleY = fullUprightH / uprightH
-
-            faces.mapNotNull { face ->
-                val b = face.boundingBox
-                val uprightRect = RectF(
-                    (b.left * scaleX).coerceIn(0f, fullUprightW),
-                    (b.top * scaleY).coerceIn(0f, fullUprightH),
-                    (b.right * scaleX).coerceIn(0f, fullUprightW),
-                    (b.bottom * scaleY).coerceIn(0f, fullUprightH)
-                )
-                val codedRect = mapUprightRectToCoded(uprightRect, fullW, fullH, normRot)
-                if (codedRect.width() >= 8f && codedRect.height() >= 8f) codedRect else null
-            }.sortedBy { it.left }
-        } finally {
-            uprightBitmap.recycle()
-        }
-    }
-
-    private fun mapUprightRectToCoded(
-        upright: RectF,
-        fullW: Int,
-        fullH: Int,
-        normRot: Int
-    ): RectF {
-        return when (normRot) {
-            90 -> RectF(
-                upright.top.coerceIn(0f, fullW.toFloat()),
-                (fullH - upright.right).coerceIn(0f, fullH.toFloat()),
-                upright.bottom.coerceIn(0f, fullW.toFloat()),
-                (fullH - upright.left).coerceIn(0f, fullH.toFloat())
-            )
-            180 -> RectF(
-                (fullW - upright.right).coerceIn(0f, fullW.toFloat()),
-                (fullH - upright.bottom).coerceIn(0f, fullH.toFloat()),
-                (fullW - upright.left).coerceIn(0f, fullW.toFloat()),
-                (fullH - upright.top).coerceIn(0f, fullH.toFloat())
-            )
-            270 -> RectF(
-                (fullW - upright.bottom).coerceIn(0f, fullW.toFloat()),
-                upright.left.coerceIn(0f, fullH.toFloat()),
-                (fullW - upright.top).coerceIn(0f, fullW.toFloat()),
-                upright.right.coerceIn(0f, fullH.toFloat())
-            )
-            else -> upright
-        }
-    }
-
-    private fun extractCropRgba(
-        frameRgba: ByteArray,
-        frameW: Int,
-        x0: Int,
-        y0: Int,
-        cropW: Int,
-        cropH: Int
-    ): ByteArray {
-        val out = ByteArray(cropW * cropH * 4)
-        val rowBytes = cropW * 4
-        for (y in 0 until cropH) {
-            val srcOffset = ((y0 + y) * frameW + x0) * 4
-            val dstOffset = y * rowBytes
-            System.arraycopy(frameRgba, srcOffset, out, dstOffset, rowBytes)
-        }
-        return out
-    }
-
-    private fun rotateRgba(
-        src: ByteArray,
-        w: Int,
-        h: Int,
-        rotationDegrees: Int
-    ): Triple<ByteArray, Int, Int> {
-        val rot = ((rotationDegrees % 360) + 360) % 360
-        if (rot == 0) return Triple(src, w, h)
-
-        return when (rot) {
-            90 -> {
-                val outW = h
-                val outH = w
-                val out = ByteArray(outW * outH * 4)
-                for (y in 0 until h) {
-                    val dstX = h - 1 - y
-                    for (x in 0 until w) {
-                        val srcIdx = (y * w + x) * 4
-                        val dstIdx = (x * outW + dstX) * 4
-                        out[dstIdx] = src[srcIdx]
-                        out[dstIdx + 1] = src[srcIdx + 1]
-                        out[dstIdx + 2] = src[srcIdx + 2]
-                        out[dstIdx + 3] = src[srcIdx + 3]
-                    }
-                }
-                Triple(out, outW, outH)
-            }
-            180 -> {
-                val out = ByteArray(w * h * 4)
-                for (y in 0 until h) {
-                    val dstY = h - 1 - y
-                    for (x in 0 until w) {
-                        val dstX = w - 1 - x
-                        val srcIdx = (y * w + x) * 4
-                        val dstIdx = (dstY * w + dstX) * 4
-                        out[dstIdx] = src[srcIdx]
-                        out[dstIdx + 1] = src[srcIdx + 1]
-                        out[dstIdx + 2] = src[srcIdx + 2]
-                        out[dstIdx + 3] = src[srcIdx + 3]
-                    }
-                }
-                Triple(out, w, h)
-            }
-            270 -> {
-                val outW = h
-                val outH = w
-                val out = ByteArray(outW * outH * 4)
-                for (y in 0 until h) {
-                    val dstX = y
-                    for (x in 0 until w) {
-                        val dstY = w - 1 - x
-                        val srcIdx = (y * w + x) * 4
-                        val dstIdx = (dstY * outW + dstX) * 4
-                        out[dstIdx] = src[srcIdx]
-                        out[dstIdx + 1] = src[srcIdx + 1]
-                        out[dstIdx + 2] = src[srcIdx + 2]
-                        out[dstIdx + 3] = src[srcIdx + 3]
-                    }
-                }
-                Triple(out, outW, outH)
-            }
-            else -> Triple(src, w, h)
-        }
-    }
-
-    private data class CropQuad(val first: Int, val second: Int, val third: Int, val fourth: Int)
-
-    private fun expandAndClampCropRect(box: RectF, fullW: Int, fullH: Int): CropQuad? {
-        val cx = (box.left + box.right) * 0.5f
-        val cy = (box.top + box.bottom) * 0.5f
-        val side = (max(box.width(), box.height()) * CROP_EXPANSION_FACTOR)
-            .roundToInt()
-            .coerceAtLeast(MIN_CROP_SIZE_PX)
-        val half = side * 0.5f
-
-        val x0 = (cx - half).roundToInt().coerceIn(0, fullW)
-        val y0 = (cy - half).roundToInt().coerceIn(0, fullH)
-        val x1 = (cx + half).roundToInt().coerceIn(0, fullW)
-        val y1 = (cy + half).roundToInt().coerceIn(0, fullH)
-
-        val cropW = x1 - x0
-        val cropH = y1 - y0
-        if (cropW < MIN_CROP_SIZE_PX || cropH < MIN_CROP_SIZE_PX) {
-            return null
-        }
-        return CropQuad(x0, y0, cropW, cropH)
-    }
-
-    private suspend fun detectFaceBoxes(
-        sourceBitmap: Bitmap,
-        fullW: Int,
-        fullH: Int
-    ): List<RectF> {
-        val longest = max(fullW, fullH)
-        val detBitmap: Bitmap
-        val createdScaled: Boolean
-        if (longest > DETECTION_MAX_EDGE) {
-            val ratio = DETECTION_MAX_EDGE.toFloat() / longest.toFloat()
-            val detW = (fullW * ratio).roundToInt().coerceAtLeast(1)
-            val detH = (fullH * ratio).roundToInt().coerceAtLeast(1)
-            detBitmap = Bitmap.createScaledBitmap(sourceBitmap, detW, detH, true)
-            createdScaled = true
-        } else {
-            detBitmap = sourceBitmap
-            createdScaled = false
-        }
-
-        val scaleX = fullW.toFloat() / detBitmap.width.toFloat()
-        val scaleY = fullH.toFloat() / detBitmap.height.toFloat()
-
-        val options = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setMinFaceSize(0.05f)
-            .build()
-        val detector = FaceDetection.getClient(options)
-
-        return try {
-            val inputImage = InputImage.fromBitmap(detBitmap, 0)
-            val faces: List<Face> = detector.process(inputImage).awaitTask()
-            faces.mapNotNull { face ->
-                val b = face.boundingBox
-                val mapped = RectF(
-                    (b.left * scaleX).coerceIn(0f, fullW.toFloat()),
-                    (b.top * scaleY).coerceIn(0f, fullH.toFloat()),
-                    (b.right * scaleX).coerceIn(0f, fullW.toFloat()),
-                    (b.bottom * scaleY).coerceIn(0f, fullH.toFloat())
-                )
-                if (mapped.width() >= 8f && mapped.height() >= 8f) mapped else null
-            }.sortedBy { it.left }
-        } finally {
-            detector.close()
-            if (createdScaled) {
-                detBitmap.recycle()
-            }
-        }
-    }
-
-    private fun blendWithEllipticalFeather(
-        dstArgb: IntArray,
-        restoredRgba: ByteArray,
-        width: Int,
-        height: Int,
-        faceStrength: Float
-    ) {
-        val invHalfW = 2.0f / width.toFloat()
-        val invHalfH = 2.0f / height.toFloat()
-        val centerX = (width - 1) * 0.5f
-        val centerY = (height - 1) * 0.5f
-        val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
-        val pi = Math.PI.toFloat()
-
-        for (y in 0 until height) {
-            val ny = (y - centerY) * invHalfH
-            val nySq = ny * ny
-            val rowOffset = y * width
-
-            for (x in 0 until width) {
-                val nx = (x - centerX) * invHalfW
-                val r = sqrt(nx * nx + nySq)
-
-                if (r >= FEATHER_OUTER_RADIUS) {
-                    continue
-                }
-
-                val feather = if (r <= FEATHER_INNER_RADIUS) {
-                    1.0f
-                } else {
-                    val t = (r - FEATHER_INNER_RADIUS) / featherSpan
-                    0.5f * (1.0f + cos(pi * t))
-                }
-
-                val alpha = (feather * faceStrength).coerceIn(0f, 1f)
-                if (alpha <= 0.001f) continue
-
-                val idx = rowOffset + x
-                val byteIdx = idx * 4
-
-                val orig = dstArgb[idx]
-                val origA = (orig ushr 24) and 0xFF
-                val origR = (orig ushr 16) and 0xFF
-                val origG = (orig ushr 8) and 0xFF
-                val origB = orig and 0xFF
-
-                val restR = restoredRgba[byteIdx + 0].toInt() and 0xFF
-                val restG = restoredRgba[byteIdx + 1].toInt() and 0xFF
-                val restB = restoredRgba[byteIdx + 2].toInt() and 0xFF
-
-                val outR = (origR + (restR - origR) * alpha).roundToInt().coerceIn(0, 255)
-                val outG = (origG + (restG - origG) * alpha).roundToInt().coerceIn(0, 255)
-                val outB = (origB + (restB - origB) * alpha).roundToInt().coerceIn(0, 255)
-
-                dstArgb[idx] = (origA shl 24) or (outR shl 16) or (outG shl 8) or outB
-            }
-        }
-    }
-
-    private fun blendRgbaWithEllipticalFeather(
-        frameRgba: ByteArray,
-        frameW: Int,
-        x0: Int,
-        y0: Int,
-        cropW: Int,
-        cropH: Int,
-        restoredRgba: ByteArray,
-        faceStrength: Float
-    ) {
-        val invHalfW = 2.0f / cropW.toFloat()
-        val invHalfH = 2.0f / cropH.toFloat()
-        val centerX = (cropW - 1) * 0.5f
-        val centerY = (cropH - 1) * 0.5f
-        val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
-        val pi = Math.PI.toFloat()
-
-        for (y in 0 until cropH) {
-            val ny = (y - centerY) * invHalfH
-            val nySq = ny * ny
-            val frameRowStart = ((y0 + y) * frameW + x0) * 4
-            val cropRowStart = y * cropW * 4
-
-            for (x in 0 until cropW) {
-                val nx = (x - centerX) * invHalfW
-                val r = sqrt(nx * nx + nySq)
-                if (r >= FEATHER_OUTER_RADIUS) continue
-
-                val feather = if (r <= FEATHER_INNER_RADIUS) {
-                    1.0f
-                } else {
-                    val t = (r - FEATHER_INNER_RADIUS) / featherSpan
-                    0.5f * (1.0f + cos(pi * t))
-                }
-
-                val alpha = (feather * faceStrength).coerceIn(0f, 1f)
-                if (alpha <= 0.001f) continue
-
-                val fIdx = frameRowStart + x * 4
-                val cIdx = cropRowStart + x * 4
-
-                val origR = frameRgba[fIdx].toInt() and 0xFF
-                val origG = frameRgba[fIdx + 1].toInt() and 0xFF
-                val origB = frameRgba[fIdx + 2].toInt() and 0xFF
-
-                val restR = restoredRgba[cIdx].toInt() and 0xFF
-                val restG = restoredRgba[cIdx + 1].toInt() and 0xFF
-                val restB = restoredRgba[cIdx + 2].toInt() and 0xFF
-
-                frameRgba[fIdx] = (origR + (restR - origR) * alpha).roundToInt().coerceIn(0, 255).toByte()
-                frameRgba[fIdx + 1] = (origG + (restG - origG) * alpha).roundToInt().coerceIn(0, 255).toByte()
-                frameRgba[fIdx + 2] = (origB + (restB - origB) * alpha).roundToInt().coerceIn(0, 255).toByte()
-            }
-        }
-    }
-
-    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
-        addOnSuccessListener { result ->
-            if (cont.isActive) cont.resume(result)
-        }
-        addOnFailureListener { exc ->
-            if (cont.isActive) cont.resumeWithException(exc)
-        }
-        addOnCanceledListener {
-            cont.cancel()
-        }
     }
 }
