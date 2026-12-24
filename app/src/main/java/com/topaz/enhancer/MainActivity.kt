@@ -47,6 +47,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -67,6 +68,8 @@ import com.topaz.enhancer.ui.components.BeforeAfterSlider
 import com.topaz.enhancer.ui.theme.TopazEnhancerTheme
 import java.io.File
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,6 +91,9 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsState()
     val selectedPreset by viewModel.selectedPreset.collectAsState()
     val scale by viewModel.scale.collectAsState()
+    val videoScale by viewModel.videoScale.collectAsState()
+    val enableRife by viewModel.enableRife.collectAsState()
+    val sceneCutGuard by viewModel.sceneCutGuard.collectAsState()
     val polishStrength by viewModel.polishStrength.collectAsState()
 
     val selectedVideoUri by viewModel.selectedVideoUri.collectAsState()
@@ -186,11 +192,15 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                     metadata = videoMetadata,
                     videoState = videoState,
                     selectedPreset = selectedPreset,
-                    scale = scale,
+                    scale = videoScale,
                     polishStrength = polishStrength,
+                    enableRife = enableRife,
+                    sceneCutGuard = sceneCutGuard,
                     onSelectPreset = viewModel::selectPreset,
-                    onSelectScale = viewModel::setScale,
+                    onSelectScale = viewModel::setVideoScale,
                     onPolishChange = viewModel::setPolishStrength,
+                    onEnableRifeChange = viewModel::setEnableRife,
+                    onSceneCutGuardChange = viewModel::setSceneCutGuard,
                     onPickVideo = {
                         videoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
@@ -224,6 +234,7 @@ private fun EnhancementControlsCard(
     selectedPreset: EnhancementPreset,
     scale: Int,
     polishStrength: Float,
+    availableScales: List<Int> = listOf(2, 4),
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectScale: (Int) -> Unit,
     onPolishChange: (Float) -> Unit
@@ -271,11 +282,13 @@ private fun EnhancementControlsCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2, 4).forEach { s ->
+                    availableScales.forEach { s ->
                         FilterChip(
                             selected = scale == s,
                             onClick = { onSelectScale(s) },
-                            label = { Text("${s}x") }
+                            label = {
+                                Text(if (s == 1) "1x (Orig)" else "${s}x")
+                            }
                         )
                     }
                 }
@@ -483,14 +496,20 @@ private fun VideoTab(
     selectedPreset: EnhancementPreset,
     scale: Int,
     polishStrength: Float,
+    enableRife: Boolean,
+    sceneCutGuard: Boolean,
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectScale: (Int) -> Unit,
     onPolishChange: (Float) -> Unit,
+    onEnableRifeChange: (Boolean) -> Unit,
+    onSceneCutGuardChange: (Boolean) -> Unit,
     onPickVideo: () -> Unit,
     onStartEnhance: () -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit
 ) {
+    val isProcessing = videoState is VideoUpscaleState.Processing
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -501,15 +520,86 @@ private fun VideoTab(
             selectedPreset = selectedPreset,
             scale = scale,
             polishStrength = polishStrength,
+            availableScales = listOf(1, 2, 4),
             onSelectPreset = onSelectPreset,
             onSelectScale = onSelectScale,
             onPolishChange = onPolishChange
         )
 
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "Smooth Motion (RIFE)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !enableRife,
+                        onClick = { if (!isProcessing) onEnableRifeChange(false) },
+                        label = { Text("Off (Original FPS)", maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = enableRife,
+                        onClick = { if (!isProcessing) onEnableRifeChange(true) },
+                        label = { Text("2x FPS / Smooth 60fps", maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Scene-Cut Guard",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Skips RIFE on hard cuts to avoid morphing artifacts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = sceneCutGuard,
+                        onCheckedChange = { if (!isProcessing) onSceneCutGuardChange(it) },
+                        enabled = enableRife && !isProcessing
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val modeSummary = when {
+                    scale == 1 && enableRife -> "Mode: Smooth 60fps Only (1x • skips Real-ESRGAN for fast RIFE + CAS polish)"
+                    scale > 1 && enableRife -> "Mode: Upscale (${scale}x) + Smooth 60fps (RIFE at 1x first, then Real-ESRGAN)"
+                    scale == 1 && !enableRife -> "Mode: 1x CAS Polish Only (enable Smooth Motion for 60fps)"
+                    else -> "Mode: Upscale Only (${scale}x)"
+                }
+                Text(
+                    text = modeSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
         Button(
             onClick = onPickVideo,
             modifier = Modifier.fillMaxWidth(),
-            enabled = videoState !is VideoUpscaleState.Processing
+            enabled = !isProcessing
         ) {
             Icon(Icons.Default.VideoLibrary, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
@@ -517,31 +607,55 @@ private fun VideoTab(
         }
 
         if (metadata != null) {
+            val outW = metadata.width * scale
+            val outH = metadata.height * scale
+            val inResLabel = formatResolutionLabel(metadata.width, metadata.height)
+            val outResLabel = formatResolutionLabel(outW, outH)
+            val inFpsInt = metadata.fps.roundToInt().coerceAtLeast(1)
+            val outFps = if (enableRife) metadata.fps * 2f else metadata.fps
+            val outFpsInt = outFps.roundToInt().coerceAtLeast(1)
+            val projectedOutFrames = if (enableRife) max(1, metadata.estimatedFrames * 2 - 1) else metadata.estimatedFrames
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = "Video Info",
+                        text = "Projected Output",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "$inResLabel • ${inFpsInt}fps → $outResLabel • ${outFpsInt}fps",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Text(
                         text = String.format(
                             Locale.US,
-                            "Resolution: %dx%d → %dx%d • %.1fs • %.1f fps (~%d frames)",
+                            "%dx%d → %dx%d • %.1fs • ~%d output frames",
                             metadata.width,
                             metadata.height,
-                            metadata.width * scale,
-                            metadata.height * scale,
+                            outW,
+                            outH,
                             metadata.durationMs / 1000f,
-                            metadata.fps,
-                            metadata.estimatedFrames
+                            projectedOutFrames
                         ),
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (enableRife && metadata.fps >= 55f) {
+                        Text(
+                            text = "Source is already ~${inFpsInt}fps — 2x FPS will output ~${outFpsInt}fps slow-mo/high-FPS",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
                 }
             }
         }
@@ -584,12 +698,25 @@ private fun VideoTab(
             }
 
             is VideoUpscaleState.Completed -> {
+                val resInfo = if (videoState.outputWidth > 0 && videoState.outputHeight > 0) {
+                    val resTag = formatResolutionLabel(videoState.outputWidth, videoState.outputHeight)
+                    " • $resTag (${videoState.outputWidth}x${videoState.outputHeight}) • ${videoState.outputFps.roundToInt()}fps"
+                } else {
+                    ""
+                }
+                val sceneCutInfo = if (videoState.rifeEnabled) {
+                    " • ${videoState.sceneCutsSkipped} scene cuts skipped"
+                } else {
+                    ""
+                }
                 Text(
                     text = String.format(
                         Locale.US,
-                        "Completed %d frames in %.1fs",
+                        "Completed %d frames in %.1fs%s%s",
                         videoState.totalFrames,
-                        videoState.elapsedMs / 1000f
+                        videoState.elapsedMs / 1000f,
+                        resInfo,
+                        sceneCutInfo
                     ),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary
@@ -631,6 +758,19 @@ private fun VideoTab(
                 }
             }
         }
+    }
+}
+
+private fun formatResolutionLabel(width: Int, height: Int): String {
+    val shortEdge = minOf(width, height)
+    val longEdge = maxOf(width, height)
+    return when {
+        shortEdge >= 2160 || longEdge >= 3840 -> "4K"
+        shortEdge >= 1440 || longEdge >= 2560 -> "1440p"
+        shortEdge >= 1080 || longEdge >= 1920 -> "1080p"
+        shortEdge >= 720 || longEdge >= 1280 -> "720p"
+        shortEdge > 0 -> "${shortEdge}p"
+        else -> "${width}x${height}"
     }
 }
 
@@ -682,6 +822,14 @@ private fun VideoProgressCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (videoState.sceneCutsSkipped > 0) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Scene cuts skipped: ${videoState.sceneCutsSkipped}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

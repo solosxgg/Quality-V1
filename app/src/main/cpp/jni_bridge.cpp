@@ -6,8 +6,10 @@
 #include <memory>
 #include <string>
 
+#include "rife_interpolator.h"
 #include "topaz_polish.h"
 #include "upscaler.h"
+#include <cstring>
 #include <vector>
 
 #define TAG "TopazJNI"
@@ -16,6 +18,9 @@
 namespace {
 std::unique_ptr<topaz::Upscaler> gUpscaler;
 std::atomic<bool> gCancelFlag{false};
+
+std::unique_ptr<topaz::RifeInterpolator> gRife;
+std::atomic<bool> gRifeCancelFlag{false};
 } // namespace
 
 extern "C" {
@@ -208,7 +213,12 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
         }
     };
 
-    if (scale == 2) {
+    if (scale == 1) {
+        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+        std::memcpy(outBytes, inBytes, bytes);
+        topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(outBytes), width, height, polishStrength);
+        result = 0;
+    } else if (scale == 2) {
         const int tmpW = width * 4;
         const int tmpH = height * 4;
         std::vector<uint8_t> tmp4x(static_cast<size_t>(tmpW) * tmpH * 4);
@@ -244,6 +254,121 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
 
     env->ReleaseByteArrayElements(inRgbaArray, inBytes, JNI_ABORT);
     env->ReleaseByteArrayElements(outRgbaArray, outBytes, 0);
+
+    return static_cast<jint>(result);
+}
+
+JNIEXPORT void JNICALL
+Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishRgba(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray rgbaArray,
+    jint width,
+    jint height,
+    jfloat polishStrength
+) {
+    if (!rgbaArray || width <= 0 || height <= 0 || polishStrength <= 0.001f) {
+        return;
+    }
+    jbyte* bytes = env->GetByteArrayElements(rgbaArray, nullptr);
+    if (!bytes) {
+        return;
+    }
+    topaz::applyTopazPolish(reinterpret_cast<uint8_t*>(bytes), width, height, polishStrength);
+    env->ReleaseByteArrayElements(rgbaArray, bytes, 0);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_topaz_enhancer_native_NativeRife_nativeInit(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject assetManager,
+    jstring modelBasePath,
+    jint padMultiple
+) {
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    const char* pathChars = env->GetStringUTFChars(modelBasePath, nullptr);
+    std::string path(pathChars ? pathChars : "");
+    if (pathChars) {
+        env->ReleaseStringUTFChars(modelBasePath, pathChars);
+    }
+
+    gRifeCancelFlag.store(false, std::memory_order_relaxed);
+    if (!gRife) {
+        gRife = std::make_unique<topaz::RifeInterpolator>();
+    }
+    return gRife->init(mgr, path, static_cast<int>(padMultiple)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_topaz_enhancer_native_NativeRife_nativeIsUsingVulkan(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return (gRife && gRife->isUsingVulkan()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_topaz_enhancer_native_NativeRife_nativeCancel(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    gRifeCancelFlag.store(true, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_topaz_enhancer_native_NativeRife_nativeRelease(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    if (gRife) {
+        gRife->release();
+        gRife.reset();
+    }
+    gRifeCancelFlag.store(false, std::memory_order_relaxed);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_topaz_enhancer_native_NativeRife_nativeInterpolateRgba(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray prevRgbaArray,
+    jbyteArray currRgbaArray,
+    jbyteArray outMidRgbaArray,
+    jint width,
+    jint height,
+    jfloat timestep,
+    jfloat sceneCutThreshold
+) {
+    if (!gRife) {
+        LOGE("RIFE interpolator not initialized");
+        return topaz::RifeInterpolator::kResultError;
+    }
+
+    jbyte* prevBytes = env->GetByteArrayElements(prevRgbaArray, nullptr);
+    jbyte* currBytes = env->GetByteArrayElements(currRgbaArray, nullptr);
+    jbyte* outMidBytes = env->GetByteArrayElements(outMidRgbaArray, nullptr);
+    if (!prevBytes || !currBytes || !outMidBytes) {
+        if (prevBytes) env->ReleaseByteArrayElements(prevRgbaArray, prevBytes, JNI_ABORT);
+        if (currBytes) env->ReleaseByteArrayElements(currRgbaArray, currBytes, JNI_ABORT);
+        if (outMidBytes) env->ReleaseByteArrayElements(outMidRgbaArray, outMidBytes, JNI_ABORT);
+        return topaz::RifeInterpolator::kResultError;
+    }
+
+    const int result = gRife->interpolateRgba(
+        reinterpret_cast<const uint8_t*>(prevBytes),
+        reinterpret_cast<const uint8_t*>(currBytes),
+        reinterpret_cast<uint8_t*>(outMidBytes),
+        static_cast<int>(width),
+        static_cast<int>(height),
+        static_cast<float>(timestep),
+        static_cast<float>(sceneCutThreshold),
+        gRifeCancelFlag
+    );
+
+    env->ReleaseByteArrayElements(prevRgbaArray, prevBytes, JNI_ABORT);
+    env->ReleaseByteArrayElements(currRgbaArray, currBytes, JNI_ABORT);
+    env->ReleaseByteArrayElements(outMidRgbaArray, outMidBytes, 0);
 
     return static_cast<jint>(result);
 }

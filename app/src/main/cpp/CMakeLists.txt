@@ -12,6 +12,7 @@ find_package(ncnn REQUIRED)
 
 add_library(topaz_upscaler SHARED
     upscaler.cpp
+    rife_interpolator.cpp
     topaz_polish.cpp
     jni_bridge.cpp
 )

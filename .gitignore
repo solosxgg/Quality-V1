@@ -6,3 +6,5 @@ local.properties
 third_party/ncnn-android-vulkan/
 app/src/main/assets/models/*.bin
 app/src/main/assets/models/*.param
+app/src/main/assets/models/**/*.bin
+app/src/main/assets/models/**/*.param

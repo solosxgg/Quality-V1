@@ -11,18 +11,30 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.util.Log
 import com.topaz.enhancer.VideoMetadata
+import com.topaz.enhancer.native.NativeRife
 import com.topaz.enhancer.native.NativeUpscaler
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class VideoPipelineResult(
+    val status: Int,
+    val outputFrames: Int = 0,
+    val sceneCutsSkipped: Int = 0,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0,
+    val outputFps: Float = 0f
+)
 
 class VideoPipeline(private val context: Context) {
 
     companion object {
         private const val TAG = "VideoPipeline"
         private const val TIMEOUT_US = 10_000L
+        private const val MAX_ENCODER_DEQUEUE_RETRIES = 200
     }
 
     fun extractMetadata(uri: Uri): VideoMetadata? {
@@ -62,15 +74,7 @@ class VideoPipeline(private val context: Context) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                    return try {
-                        format.getFloat(MediaFormat.KEY_FRAME_RATE)
-                    } catch (_: Exception) {
-                        try {
-                            format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
+                    return readFrameRate(format)
                 }
             }
             null
@@ -84,9 +88,24 @@ class VideoPipeline(private val context: Context) {
         }
     }
 
+    private fun readFrameRate(format: MediaFormat): Float? {
+        if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) return null
+        return try {
+            format.getFloat(MediaFormat.KEY_FRAME_RATE)
+        } catch (_: Exception) {
+            try {
+                format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
     /**
-     * Streaming frame-by-frame video upscaler.
-     * Returns 0 on success, 1 on cancel, -1 on error.
+     * Streaming frame-by-frame video enhancer supporting:
+     * - Upscale Only (scale = 2 or 4, enableRife = false)
+     * - Smooth 60fps Only (scale = 1, enableRife = true)
+     * - Upscale + Smooth 60fps (scale = 2 or 4, enableRife = true; RIFE runs at original resolution first)
      */
     fun upscaleVideo(
         inputUri: Uri,
@@ -94,19 +113,52 @@ class VideoPipeline(private val context: Context) {
         modelAssetPath: String,
         scale: Int,
         polishStrength: Float,
+        enableRife: Boolean,
+        sceneCutThreshold: Float,
         cancelFlag: AtomicBoolean,
-        onProgress: (completedFrames: Int, totalFrames: Int, currentTileProgress: Int, isVulkan: Boolean) -> Unit
-    ): Int {
+        onProgress: (
+            completedFrames: Int,
+            totalFrames: Int,
+            currentTileProgress: Int,
+            isVulkan: Boolean,
+            sceneCutsSkipped: Int
+        ) -> Unit
+    ): VideoPipelineResult {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-        val metadata = extractMetadata(inputUri) ?: return -1
-        val totalFrames = metadata.estimatedFrames
-
-        val upscaler = NativeUpscaler()
-        if (!upscaler.nativeInit(context.assets, modelAssetPath)) {
-            Log.e(TAG, "Failed to initialize NativeUpscaler with $modelAssetPath")
-            return -1
+        val metadata = extractMetadata(inputUri) ?: return VideoPipelineResult(-1)
+        val totalOutFrames = if (enableRife) {
+            max(1, metadata.estimatedFrames * 2 - 1)
+        } else {
+            max(1, metadata.estimatedFrames)
         }
-        val isVulkan = upscaler.nativeIsUsingVulkan()
+
+        val needUpscaler = scale > 1
+        val upscaler = NativeUpscaler()
+        var upscalerInitialized = false
+        var upscalerVulkan = false
+        if (needUpscaler) {
+            if (!upscaler.nativeInit(context.assets, modelAssetPath)) {
+                Log.e(TAG, "Failed to initialize NativeUpscaler with $modelAssetPath")
+                return VideoPipelineResult(-1)
+            }
+            upscalerInitialized = true
+            upscalerVulkan = upscaler.nativeIsUsingVulkan()
+        }
+
+        val rife = if (enableRife) NativeRife() else null
+        var rifeInitialized = false
+        var rifeVulkan = false
+        if (rife != null) {
+            if (!rife.nativeInit(context.assets, NativeRife.DEFAULT_MODEL_PATH, NativeRife.DEFAULT_PAD_MULTIPLE)) {
+                Log.e(TAG, "Failed to initialize NativeRife")
+                if (upscalerInitialized) upscaler.nativeRelease()
+                return VideoPipelineResult(-1)
+            }
+            rifeInitialized = true
+            rifeVulkan = rife.nativeIsUsingVulkan()
+        }
+
+        val isVulkan = (needUpscaler && upscalerVulkan) || (enableRife && rifeVulkan)
 
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
@@ -136,7 +188,7 @@ class VideoPipeline(private val context: Context) {
 
             if (videoTrackIndex == -1 || videoFormat == null) {
                 Log.e(TAG, "No video track found")
-                return -1
+                return VideoPipelineResult(-1)
             }
 
             videoExtractor.selectTrack(videoTrackIndex)
@@ -144,19 +196,15 @@ class VideoPipeline(private val context: Context) {
             val inHeight = videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val outWidth = inWidth * scale
             val outHeight = inHeight * scale
-            val fps = if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE)
-            } else {
-                metadata.fps.toInt().coerceAtLeast(24)
-            }
+            val inputFps = (readFrameRate(videoFormat) ?: metadata.fps).coerceAtLeast(1f)
+            val outputFps = if (enableRife) inputFps * 2f else inputFps
 
             // Configure Hardware H.264 Encoder
             val encoderFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                // High bitrate for crisp 4K/2K output
-                val bitrate = (outWidth * outHeight * fps * 0.15f).toInt().coerceIn(4_000_000, 45_000_000)
+                val bitrate = (outWidth * outHeight * outputFps * 0.14f).toInt().coerceIn(4_000_000, 50_000_000)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, outputFps.roundToInt().coerceAtLeast(1))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
 
@@ -183,7 +231,10 @@ class VideoPipeline(private val context: Context) {
             }
 
             // Pre-allocate reusable frame buffers to keep RAM bounded
-            val inRgba = ByteArray(inWidth * inHeight * 4)
+            val frameRgbaBytes = inWidth * inHeight * 4
+            var prevRgba = if (enableRife) ByteArray(frameRgbaBytes) else ByteArray(0)
+            var currRgba = ByteArray(frameRgbaBytes)
+            val midRgba = if (enableRife) ByteArray(frameRgbaBytes) else ByteArray(0)
             val outRgba = ByteArray(outWidth * outHeight * 4)
             val outYuv = ByteArray(outWidth * outHeight * 3 / 2)
 
@@ -192,101 +243,12 @@ class VideoPipeline(private val context: Context) {
             var inputDone = false
             var decoderDone = false
             var encoderDone = false
-            var frameCount = 0
+            var outFrameCount = 0
+            var sceneCutsSkipped = 0
+            var hasPrevFrame = false
+            var prevPtsUs = 0L
 
-            while (!encoderDone) {
-                if (cancelFlag.get()) {
-                    upscaler.nativeCancel()
-                    return 1
-                }
-
-                // 1. Feed compressed video packets to decoder
-                if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
-                    if (inIdx >= 0) {
-                        val buf = decoder.getInputBuffer(inIdx)!!
-                        val sampleSize = videoExtractor.readSampleData(buf, 0)
-                        if (sampleSize < 0) {
-                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            val pts = videoExtractor.sampleTime
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                            videoExtractor.advance()
-                        }
-                    }
-                }
-
-                // 2. Drain decoded frame -> NCNN upscale + Topaz polish -> feed encoder
-                if (!decoderDone) {
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
-                    if (outIdx >= 0) {
-                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        if (decInfo.size > 0 && !cancelFlag.get()) {
-                            val image = decoder.getOutputImage(outIdx)
-                            if (image != null) {
-                                yuv420ImageToRgba(image, inRgba, inWidth, inHeight)
-                                image.close()
-                            } else {
-                                val buf = decoder.getOutputBuffer(outIdx)
-                                if (buf != null) {
-                                    yuv420BufferToRgba(buf, inRgba, inWidth, inHeight)
-                                }
-                            }
-                            decoder.releaseOutputBuffer(outIdx, false)
-
-                            val res = upscaler.nativeUpscaleRgba(
-                                inRgba,
-                                inWidth,
-                                inHeight,
-                                outRgba,
-                                polishStrength,
-                                scale
-                            ) { tilePct ->
-                                onProgress(frameCount, max(frameCount + 1, totalFrames), tilePct, isVulkan)
-                            }
-                            if (res == 1) return 1
-                            if (res != 0) return -1
-
-                            rgbaToNv12(outRgba, outYuv, outWidth, outHeight)
-
-                            val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US * 10)
-                            if (encInIdx >= 0) {
-                                val encBuf = encoder.getInputBuffer(encInIdx)!!
-                                encBuf.clear()
-                                encBuf.put(outYuv, 0, min(encBuf.remaining(), outYuv.size))
-                                encoder.queueInputBuffer(
-                                    encInIdx,
-                                    0,
-                                    outYuv.size,
-                                    decInfo.presentationTimeUs,
-                                    0
-                                )
-                            }
-
-                            frameCount++
-                            onProgress(frameCount, max(frameCount, totalFrames), 0, isVulkan)
-                        } else {
-                            decoder.releaseOutputBuffer(outIdx, false)
-                        }
-
-                        if (isEos) {
-                            decoderDone = true
-                            val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US * 10)
-                            if (encInIdx >= 0) {
-                                encoder.queueInputBuffer(
-                                    encInIdx,
-                                    0,
-                                    0,
-                                    0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 3. Drain encoder -> MediaMuxer
+            fun drainEncoder() {
                 while (true) {
                     val encOutIdx = encoder.dequeueOutputBuffer(encInfo, TIMEOUT_US)
                     if (encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -316,6 +278,205 @@ class VideoPipeline(private val context: Context) {
                 }
             }
 
+            fun processAndEncodeFrame(rgba: ByteArray, ptsUs: Long): Int {
+                if (cancelFlag.get()) {
+                    return 1
+                }
+
+                if (needUpscaler) {
+                    val res = upscaler.nativeUpscaleRgba(
+                        rgba,
+                        inWidth,
+                        inHeight,
+                        outRgba,
+                        polishStrength,
+                        scale
+                    ) { tilePct ->
+                        onProgress(
+                            outFrameCount,
+                            max(outFrameCount + 1, totalOutFrames),
+                            tilePct,
+                            isVulkan,
+                            sceneCutsSkipped
+                        )
+                    }
+                    if (res != NativeUpscaler.RESULT_SUCCESS) {
+                        return res
+                    }
+                } else {
+                    System.arraycopy(rgba, 0, outRgba, 0, outRgba.size)
+                    if (polishStrength > 0.001f) {
+                        upscaler.nativePolishRgba(outRgba, outWidth, outHeight, polishStrength)
+                    }
+                }
+
+                if (cancelFlag.get()) {
+                    return 1
+                }
+
+                rgbaToNv12(outRgba, outYuv, outWidth, outHeight)
+
+                var queued = false
+                for (attempt in 0 until MAX_ENCODER_DEQUEUE_RETRIES) {
+                    if (cancelFlag.get()) return 1
+                    val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (encInIdx >= 0) {
+                        val encBuf = encoder.getInputBuffer(encInIdx)!!
+                        encBuf.clear()
+                        encBuf.put(outYuv, 0, min(encBuf.remaining(), outYuv.size))
+                        encoder.queueInputBuffer(encInIdx, 0, outYuv.size, ptsUs, 0)
+                        queued = true
+                        break
+                    }
+                    drainEncoder()
+                }
+
+                if (!queued) {
+                    Log.e(TAG, "Timed out waiting for encoder input buffer")
+                    return -1
+                }
+
+                drainEncoder()
+                outFrameCount++
+                onProgress(
+                    outFrameCount,
+                    max(outFrameCount, totalOutFrames),
+                    0,
+                    isVulkan,
+                    sceneCutsSkipped
+                )
+                return 0
+            }
+
+            while (!encoderDone) {
+                if (cancelFlag.get()) {
+                    if (upscalerInitialized) upscaler.nativeCancel()
+                    rife?.nativeCancel()
+                    return VideoPipelineResult(1, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                }
+
+                // 1. Feed compressed video packets to decoder
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = videoExtractor.readSampleData(buf, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            val pts = videoExtractor.sampleTime
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            videoExtractor.advance()
+                        }
+                    }
+                }
+
+                // 2. Drain decoded frame -> optional RIFE interpolation -> optional Real-ESRGAN + CAS -> encoder
+                if (!decoderDone) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
+                    if (outIdx >= 0) {
+                        val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        if (decInfo.size > 0 && !cancelFlag.get()) {
+                            val image = decoder.getOutputImage(outIdx)
+                            if (image != null) {
+                                yuv420ImageToRgba(image, currRgba, inWidth, inHeight)
+                                image.close()
+                            } else {
+                                val buf = decoder.getOutputBuffer(outIdx)
+                                if (buf != null) {
+                                    yuv420BufferToRgba(buf, currRgba, inWidth, inHeight)
+                                }
+                            }
+                            decoder.releaseOutputBuffer(outIdx, false)
+
+                            val currPtsUs = decInfo.presentationTimeUs
+                            if (!enableRife || rife == null) {
+                                val status = processAndEncodeFrame(currRgba, currPtsUs)
+                                if (status != 0) {
+                                    return VideoPipelineResult(status, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                }
+                            } else if (!hasPrevFrame) {
+                                val status = processAndEncodeFrame(currRgba, currPtsUs)
+                                if (status != 0) {
+                                    return VideoPipelineResult(status, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                }
+                                val tmp = prevRgba
+                                prevRgba = currRgba
+                                currRgba = tmp
+                                prevPtsUs = currPtsUs
+                                hasPrevFrame = true
+                            } else {
+                                val rifeRes = rife.nativeInterpolateRgba(
+                                    prevRgba,
+                                    currRgba,
+                                    midRgba,
+                                    inWidth,
+                                    inHeight,
+                                    0.5f,
+                                    sceneCutThreshold
+                                )
+                                when (rifeRes) {
+                                    NativeRife.RESULT_CANCELLED -> {
+                                        return VideoPipelineResult(1, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                    }
+                                    NativeRife.RESULT_ERROR -> {
+                                        return VideoPipelineResult(-1, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                    }
+                                    NativeRife.RESULT_SCENE_CUT -> {
+                                        sceneCutsSkipped++
+                                    }
+                                }
+
+                                val midPtsUs = if (currPtsUs > prevPtsUs) {
+                                    prevPtsUs + (currPtsUs - prevPtsUs) / 2L
+                                } else {
+                                    prevPtsUs
+                                }
+
+                                val midStatus = processAndEncodeFrame(midRgba, midPtsUs)
+                                if (midStatus != 0) {
+                                    return VideoPipelineResult(midStatus, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                }
+
+                                val currStatus = processAndEncodeFrame(currRgba, currPtsUs)
+                                if (currStatus != 0) {
+                                    return VideoPipelineResult(currStatus, outFrameCount, sceneCutsSkipped, outWidth, outHeight, outputFps)
+                                }
+
+                                val tmp = prevRgba
+                                prevRgba = currRgba
+                                currRgba = tmp
+                                prevPtsUs = currPtsUs
+                            }
+                        } else {
+                            decoder.releaseOutputBuffer(outIdx, false)
+                        }
+
+                        if (isEos) {
+                            decoderDone = true
+                            for (attempt in 0 until MAX_ENCODER_DEQUEUE_RETRIES) {
+                                val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                                if (encInIdx >= 0) {
+                                    encoder.queueInputBuffer(
+                                        encInIdx,
+                                        0,
+                                        0,
+                                        0L,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                    break
+                                }
+                                drainEncoder()
+                            }
+                        }
+                    }
+                }
+
+                // 3. Drain encoder -> MediaMuxer
+                drainEncoder()
+            }
+
             // 4. Passthrough original audio track verbatim (no re-encoding)
             if (muxerStarted && audioExtractor != null && muxerAudioTrack != -1 && !cancelFlag.get()) {
                 val audioBuf = ByteBuffer.allocate(512 * 1024)
@@ -333,10 +494,17 @@ class VideoPipeline(private val context: Context) {
                 }
             }
 
-            return if (cancelFlag.get()) 1 else 0
+            return VideoPipelineResult(
+                status = if (cancelFlag.get()) 1 else 0,
+                outputFrames = outFrameCount,
+                sceneCutsSkipped = sceneCutsSkipped,
+                outputWidth = outWidth,
+                outputHeight = outHeight,
+                outputFps = outputFps
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "Video upscaling failed", e)
-            return -1
+            Log.e(TAG, "Video enhancement failed", e)
+            return VideoPipelineResult(-1)
         } finally {
             try { decoder?.stop() } catch (_: Exception) {}
             try { decoder?.release() } catch (_: Exception) {}
@@ -346,7 +514,8 @@ class VideoPipeline(private val context: Context) {
             try { audioExtractor?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
-            try { upscaler.nativeRelease() } catch (_: Exception) {}
+            try { if (upscalerInitialized) upscaler.nativeRelease() } catch (_: Exception) {}
+            try { if (rifeInitialized) rife?.nativeRelease() } catch (_: Exception) {}
         }
     }
 

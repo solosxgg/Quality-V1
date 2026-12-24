@@ -40,4 +40,11 @@ class NativeUpscaler {
         scale: Int,
         progressCallback: ProgressCallback? = null
     ): Int
+
+    external fun nativePolishRgba(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        polishStrength: Float
+    )
 }

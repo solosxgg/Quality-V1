@@ -60,6 +60,15 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     private val _scale = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultScale)
     val scale: StateFlow<Int> = _scale.asStateFlow()
 
+    private val _videoScale = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultScale)
+    val videoScale: StateFlow<Int> = _videoScale.asStateFlow()
+
+    private val _enableRife = MutableStateFlow(false)
+    val enableRife: StateFlow<Boolean> = _enableRife.asStateFlow()
+
+    private val _sceneCutGuard = MutableStateFlow(true)
+    val sceneCutGuard: StateFlow<Boolean> = _sceneCutGuard.asStateFlow()
+
     private val _polishStrength = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultPolishStrength)
     val polishStrength: StateFlow<Float> = _polishStrength.asStateFlow()
 
@@ -74,11 +83,26 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     fun selectPreset(preset: EnhancementPreset) {
         _selectedPreset.value = preset
         _scale.value = preset.defaultScale
+        if (_videoScale.value != 1) {
+            _videoScale.value = preset.defaultScale
+        }
         _polishStrength.value = preset.defaultPolishStrength
     }
 
     fun setScale(newScale: Int) {
         _scale.value = newScale
+    }
+
+    fun setVideoScale(newScale: Int) {
+        _videoScale.value = newScale
+    }
+
+    fun setEnableRife(enabled: Boolean) {
+        _enableRife.value = enabled
+    }
+
+    fun setSceneCutGuard(enabled: Boolean) {
+        _sceneCutGuard.value = enabled
     }
 
     fun setPolishStrength(strength: Float) {
@@ -103,8 +127,10 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             context = getApplication(),
             inputUri = uri,
             modelAssetPath = preset.modelAssetPath,
-            scale = _scale.value,
-            polishStrength = _polishStrength.value
+            scale = _videoScale.value,
+            polishStrength = _polishStrength.value,
+            enableRife = _enableRife.value,
+            sceneCutGuard = _sceneCutGuard.value
         )
     }
 

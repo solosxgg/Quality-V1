@@ -48,14 +48,22 @@ sealed interface VideoUpscaleState {
         val elapsedMs: Long,
         val etaMs: Long,
         val secPerFrame: Float = 0f,
-        val isVulkan: Boolean
+        val isVulkan: Boolean,
+        val sceneCutsSkipped: Int = 0
     ) : VideoUpscaleState
+
     data class Completed(
         val outputPath: String,
         val totalFrames: Int,
         val elapsedMs: Long,
-        val savedMessage: String? = null
+        val savedMessage: String? = null,
+        val sceneCutsSkipped: Int = 0,
+        val rifeEnabled: Boolean = false,
+        val outputWidth: Int = 0,
+        val outputHeight: Int = 0,
+        val outputFps: Float = 0f
     ) : VideoUpscaleState
+
     data class Cancelled(val message: String = "Video enhancement cancelled") : VideoUpscaleState
     data class Error(val message: String) : VideoUpscaleState
 }

@@ -4,9 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NCNN_DIR="$ROOT_DIR/third_party/ncnn-android-vulkan"
 MODELS_DIR="$ROOT_DIR/app/src/main/assets/models"
+RIFE_MODEL_DIR="$MODELS_DIR/rife-v4.6"
 TMP_DIR="${TMPDIR:-/tmp}/topaz_deps"
 
-mkdir -p "$NCNN_DIR" "$MODELS_DIR" "$TMP_DIR"
+mkdir -p "$NCNN_DIR" "$MODELS_DIR" "$RIFE_MODEL_DIR" "$TMP_DIR"
 
 echo "=== 1. Fetching latest ncnn-android-vulkan-shared release ==="
 RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/Tencent/ncnn/releases/latest")
@@ -40,7 +41,23 @@ unzip -j -o "$REALESRGAN_ZIP" \
     "models/realesrgan-x4plus.param" "models/realesrgan-x4plus.bin" \
     -d "$MODELS_DIR"
 
+echo "=== 3. Fetching latest RIFE NCNN model (rife-v4.6) ==="
+RIFE_RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/nihui/rife-ncnn-vulkan/releases/latest")
+RIFE_URL=$(echo "$RIFE_RELEASE_JSON" | grep -oE '"browser_download_url":\s*"[^"]*rife-ncnn-vulkan-[^"]*-ubuntu\.zip"' | head -n 1 | cut -d'"' -f4)
+
+if [[ -z "$RIFE_URL" ]]; then
+    echo "Error: Could not find ubuntu release asset in latest nihui/rife-ncnn-vulkan release."
+    exit 1
+fi
+
+echo "Downloading: $RIFE_URL"
+RIFE_ZIP="$TMP_DIR/rife-ncnn-vulkan.zip"
+curl -fSL "$RIFE_URL" -o "$RIFE_ZIP"
+unzip -j -o "$RIFE_ZIP" \
+    "*/rife-v4.6/flownet.param" "*/rife-v4.6/flownet.bin" \
+    -d "$RIFE_MODEL_DIR"
+
 echo "=== Done! ==="
 echo "ncnn installed at: $NCNN_DIR"
 echo "Models installed at: $MODELS_DIR"
-ls -lh "$MODELS_DIR"
+ls -lh "$MODELS_DIR" "$RIFE_MODEL_DIR"

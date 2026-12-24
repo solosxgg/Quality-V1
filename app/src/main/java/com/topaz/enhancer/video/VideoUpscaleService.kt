@@ -14,16 +14,17 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.topaz.enhancer.MainActivity
 import com.topaz.enhancer.VideoUpscaleState
+import com.topaz.enhancer.native.NativeRife
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +48,8 @@ class VideoUpscaleService : Service() {
         const val EXTRA_MODEL_PATH = "extra_model_path"
         const val EXTRA_SCALE = "extra_scale"
         const val EXTRA_POLISH_STRENGTH = "extra_polish_strength"
+        const val EXTRA_ENABLE_RIFE = "extra_enable_rife"
+        const val EXTRA_SCENE_CUT_GUARD = "extra_scene_cut_guard"
 
         private const val CHANNEL_ID = "topaz_video_upscale"
         private const val NOTIFICATION_ID = 1001
@@ -56,7 +59,9 @@ class VideoUpscaleService : Service() {
             inputUri: Uri,
             modelAssetPath: String,
             scale: Int,
-            polishStrength: Float
+            polishStrength: Float,
+            enableRife: Boolean,
+            sceneCutGuard: Boolean
         ) {
             val intent = Intent(context, VideoUpscaleService::class.java).apply {
                 action = ACTION_START
@@ -64,6 +69,8 @@ class VideoUpscaleService : Service() {
                 putExtra(EXTRA_MODEL_PATH, modelAssetPath)
                 putExtra(EXTRA_SCALE, scale)
                 putExtra(EXTRA_POLISH_STRENGTH, polishStrength)
+                putExtra(EXTRA_ENABLE_RIFE, enableRife)
+                putExtra(EXTRA_SCENE_CUT_GUARD, sceneCutGuard)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -106,6 +113,9 @@ class VideoUpscaleService : Service() {
                 val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH) ?: "models/realesr-animevideov3-x4"
                 val scale = intent.getIntExtra(EXTRA_SCALE, 4)
                 val polishStrength = intent.getFloatExtra(EXTRA_POLISH_STRENGTH, 0.7f)
+                val enableRife = intent.getBooleanExtra(EXTRA_ENABLE_RIFE, false)
+                val sceneCutGuard = intent.getBooleanExtra(EXTRA_SCENE_CUT_GUARD, true)
+                val sceneCutThreshold = if (sceneCutGuard) NativeRife.DEFAULT_SCENE_CUT_THRESHOLD else 2.0f
                 val inputUri = Uri.parse(uriStr)
 
                 val notification = buildNotification(
@@ -157,8 +167,10 @@ class VideoUpscaleService : Service() {
                         modelAssetPath = modelPath,
                         scale = scale,
                         polishStrength = polishStrength,
+                        enableRife = enableRife,
+                        sceneCutThreshold = sceneCutThreshold,
                         cancelFlag = cancelFlag
-                    ) { completedFrames, totalFrames, currentTileProgress, isVulkan ->
+                    ) { completedFrames, totalFrames, currentTileProgress, isVulkan, sceneCutsSkipped ->
                         val now = System.currentTimeMillis()
                         if (completedFrames > lastFrames) {
                             val frameDurationSec = ((now - lastFrameTimeMs).coerceAtLeast(1L)) / 1000.0
@@ -197,7 +209,8 @@ class VideoUpscaleService : Service() {
                                     elapsedMs = elapsed,
                                     etaMs = etaMs,
                                     secPerFrame = avgSecPerFrame.toFloat(),
-                                    isVulkan = isVulkan
+                                    isVulkan = isVulkan,
+                                    sceneCutsSkipped = sceneCutsSkipped
                                 )
                             )
                         }
@@ -223,12 +236,17 @@ class VideoUpscaleService : Service() {
 
                     tickerJob.cancel()
                     val totalElapsed = System.currentTimeMillis() - startTime
-                    when (result) {
+                    when (result.status) {
                         0 -> VideoJobStateHolder.update(
                             VideoUpscaleState.Completed(
                                 outputPath = outFile.absolutePath,
-                                totalFrames = lastFrames,
-                                elapsedMs = totalElapsed
+                                totalFrames = result.outputFrames,
+                                elapsedMs = totalElapsed,
+                                sceneCutsSkipped = result.sceneCutsSkipped,
+                                rifeEnabled = enableRife,
+                                outputWidth = result.outputWidth,
+                                outputHeight = result.outputHeight,
+                                outputFps = result.outputFps
                             )
                         )
                         1 -> {
