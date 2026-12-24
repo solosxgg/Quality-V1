@@ -58,7 +58,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -1464,8 +1463,9 @@ private fun VideoQueueItemCard(
                         }
                     }
                     VideoJobStatus.COMPLETED -> {
-                        val hasPlayable = !item.savedGalleryUri.isNullOrBlank() ||
-                            (!item.outputPath.isNullOrBlank() && File(item.outputPath).exists())
+                        val outPath = item.outputPath
+                        val hasOutFile = !outPath.isNullOrBlank() && File(outPath).exists()
+                        val hasPlayable = !item.savedGalleryUri.isNullOrBlank() || hasOutFile
                         if (hasPlayable) {
                             TextButton(onClick = onPreview) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1473,7 +1473,7 @@ private fun VideoQueueItemCard(
                                 Text("Preview")
                             }
                         }
-                        if (!item.outputPath.isNullOrBlank() && File(item.outputPath).exists()) {
+                        if (hasOutFile) {
                             TextButton(onClick = onSave) {
                                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))

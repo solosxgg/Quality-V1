@@ -518,7 +518,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             _isVideoAutopilotRunning.value = true
             _videoAutopilotBadge.value = "Autopilot analyzing sample frame..."
             val rec = try {
-                AutopilotAnalyzer.analyzeVideo(getApplication(), uri, _videoMetadata.value)
+                AutopilotAnalyzer.analyzeVideo(getApplication<Application>(), uri, _videoMetadata.value)
             } finally {
                 _isVideoAutopilotRunning.value = false
             }
@@ -770,7 +770,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             val (meta, displayName) = withContext(Dispatchers.IO) {
-                val m = VideoPipeline(getApplication()).extractMetadata(uri)
+                val m = VideoPipeline(getApplication<Application>()).extractMetadata(uri)
                 val name = resolveDisplayName(uri)
                 m to name
             }

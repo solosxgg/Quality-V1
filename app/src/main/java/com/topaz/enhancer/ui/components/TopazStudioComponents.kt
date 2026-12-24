@@ -175,18 +175,21 @@ fun TopazPresetControlsCard(
             ) {
                 EnhancementPreset.entries.forEach { preset ->
                     val selected = activeCustomPresetId == null && preset == selectedPreset
+                    val autopilotIcon: (@Composable () -> Unit)? = if (preset == EnhancementPreset.AUTOPILOT) {
+                        @Composable {
+                            Icon(
+                                imageVector = Icons.Default.AutoFixHigh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    }
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectPreset(preset) },
-                        leadingIcon = if (preset == EnhancementPreset.AUTOPILOT) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Default.AutoFixHigh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else null,
+                        leadingIcon = autopilotIcon,
                         label = {
                             Text(
                                 text = preset.displayName,

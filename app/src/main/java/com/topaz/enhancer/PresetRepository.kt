@@ -40,7 +40,7 @@ class PresetRepository(context: Context) {
             val preset = parsePreset(obj.optString("preset"), EnhancementPreset.PROTEUS)
             val scale = obj.optInt("scale", preset.defaultScale).let { if (it == 2 || it == 4) it else 4 }
             val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", preset.modelAssetPath))
-            val params = obj.optJSONObject("topazParams")?.let(::jsonToTopazParams) ?: preset.defaultParams
+            val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: preset.defaultParams
             val customId = obj.optString("activeCustomPresetId").takeIf { it.isNotBlank() }
             PhotoStudioSettings(
                 preset = preset,
@@ -85,7 +85,7 @@ class PresetRepository(context: Context) {
             val preset = parsePreset(obj.optString("preset"), EnhancementPreset.PROTEUS)
             val scale = obj.optInt("scale", preset.defaultScale).let { if (it == 1 || it == 2 || it == 4) it else 4 }
             val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", preset.modelAssetPath))
-            val params = obj.optJSONObject("topazParams")?.let(::jsonToTopazParams) ?: preset.defaultParams
+            val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: preset.defaultParams
             val codec = runCatching {
                 VideoCodecOption.valueOf(obj.optString("codec", VideoCodecOption.H264.name))
             }.getOrDefault(VideoCodecOption.H264)
@@ -130,12 +130,12 @@ class PresetRepository(context: Context) {
         val raw = prefs.getString(KEY_CUSTOM_PRESETS, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            buildList {
+            buildList<CustomPreset> {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     runCatching { jsonToCustomPreset(obj, preserveId = true) }
                         .getOrNull()
-                        ?.let(::add)
+                        ?.let { add(it) }
                 }
             }
         } catch (_: Exception) {
@@ -187,7 +187,7 @@ class PresetRepository(context: Context) {
 
         val scale = obj.optInt("scale", 4).let { if (it == 1 || it == 2 || it == 4) it else 4 }
         val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", ModelAssets.MODEL_X4PLUS))
-        val params = obj.optJSONObject("topazParams")?.let(::jsonToTopazParams) ?: TopazParams()
+        val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: TopazParams()
         val codec = runCatching {
             VideoCodecOption.valueOf(obj.optString("codec", VideoCodecOption.H264.name))
         }.getOrDefault(VideoCodecOption.H264)

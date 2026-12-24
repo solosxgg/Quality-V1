@@ -491,13 +491,13 @@ class VideoUpscaleService : Service() {
                 faceStrength = item.faceStrength,
                 gfpganPaths = gfpganPaths,
                 cancelFlag = cancelFlag,
-                beforeFrameThermalCheck = { completedFrames, totalFrames ->
+                beforeFrameThermalCheck = thermalCheck@{ completedFrames, totalFrames ->
                     if (!item.thermalAutoPause || thermalOverrideForJob.get() || cancelFlag.get()) {
-                        return@upscaleVideo
+                        return@thermalCheck
                     }
                     var snap = thermalMonitor.readSnapshot()
                     if (!snap.isOverheating) {
-                        return@upscaleVideo
+                        return@thermalCheck
                     }
 
                     isThermalPausedFlag.set(true)
