@@ -44,7 +44,8 @@ import kotlin.math.roundToInt
 fun BeforeAfterSlider(
     beforeBitmap: Bitmap,
     afterBitmap: Bitmap,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    afterLabel: String = "AFTER (AI)"
 ) {
     val beforeImage = remember(beforeBitmap) { beforeBitmap.asImageBitmap() }
     val afterImage = remember(afterBitmap) { afterBitmap.asImageBitmap() }
@@ -140,7 +141,7 @@ fun BeforeAfterSlider(
         )
 
         Text(
-            text = "AFTER (4x AI)",
+            text = afterLabel,
             color = MaterialTheme.colorScheme.primary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,

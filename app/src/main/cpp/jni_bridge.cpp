@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "face_restore.h"
 #include "rife_interpolator.h"
 #include "topaz_polish.h"
 #include "upscaler.h"
@@ -21,6 +22,8 @@ std::atomic<bool> gCancelFlag{false};
 
 std::unique_ptr<topaz::RifeInterpolator> gRife;
 std::atomic<bool> gRifeCancelFlag{false};
+
+std::unique_ptr<topaz::FaceRestorer> gFaceRestorer;
 } // namespace
 
 extern "C" {
@@ -278,6 +281,36 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishRgba(
     env->ReleaseByteArrayElements(rgbaArray, bytes, 0);
 }
 
+JNIEXPORT void JNICALL
+Java_com_topaz_enhancer_native_NativeUpscaler_nativePolishBitmap(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap,
+    jfloat polishStrength
+) {
+    if (!bitmap || polishStrength <= 0.001f) {
+        return;
+    }
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        LOGE("nativePolishBitmap: invalid RGBA_8888 bitmap");
+        return;
+    }
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) {
+        LOGE("nativePolishBitmap: failed to lock pixels");
+        return;
+    }
+    topaz::applyTopazPolish(
+        static_cast<uint8_t*>(pixels),
+        static_cast<int>(info.width),
+        static_cast<int>(info.height),
+        polishStrength
+    );
+    AndroidBitmap_unlockPixels(env, bitmap);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_topaz_enhancer_native_NativeRife_nativeInit(
     JNIEnv* env,
@@ -371,6 +404,95 @@ Java_com_topaz_enhancer_native_NativeRife_nativeInterpolateRgba(
     env->ReleaseByteArrayElements(outMidRgbaArray, outMidBytes, 0);
 
     return static_cast<jint>(result);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_topaz_enhancer_native_NativeFaceRestorer_initFromFile(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring paramPath,
+    jstring binPath
+) {
+    const char* paramChars = paramPath ? env->GetStringUTFChars(paramPath, nullptr) : nullptr;
+    const char* binChars = binPath ? env->GetStringUTFChars(binPath, nullptr) : nullptr;
+    std::string paramStr(paramChars ? paramChars : "");
+    std::string binStr(binChars ? binChars : "");
+    if (paramChars) env->ReleaseStringUTFChars(paramPath, paramChars);
+    if (binChars) env->ReleaseStringUTFChars(binPath, binChars);
+
+    if (!gFaceRestorer) {
+        gFaceRestorer = std::make_unique<topaz::FaceRestorer>();
+    }
+    return gFaceRestorer->initFromFile(paramStr, binStr) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_topaz_enhancer_native_NativeFaceRestorer_isUsingVulkan(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return (gFaceRestorer && gFaceRestorer->isUsingVulkan()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_topaz_enhancer_native_NativeFaceRestorer_restoreFaceRgba(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray cropRgbaArray,
+    jint width,
+    jint height
+) {
+    if (!gFaceRestorer || !cropRgbaArray || width <= 0 || height <= 0) {
+        return nullptr;
+    }
+
+    const jsize inputLen = env->GetArrayLength(cropRgbaArray);
+    const size_t expectedLen = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (static_cast<size_t>(inputLen) < expectedLen) {
+        LOGE("restoreFaceRgba: buffer too small (%d < %zu)", inputLen, expectedLen);
+        return nullptr;
+    }
+
+    jbyte* cropBytes = env->GetByteArrayElements(cropRgbaArray, nullptr);
+    if (!cropBytes) {
+        return nullptr;
+    }
+
+    std::vector<uint8_t> outRgba;
+    const bool ok = gFaceRestorer->restoreFaceRgba(
+        reinterpret_cast<const uint8_t*>(cropBytes),
+        static_cast<int>(width),
+        static_cast<int>(height),
+        outRgba
+    );
+    env->ReleaseByteArrayElements(cropRgbaArray, cropBytes, JNI_ABORT);
+
+    if (!ok || outRgba.size() != expectedLen) {
+        return nullptr;
+    }
+
+    jbyteArray resultArray = env->NewByteArray(static_cast<jsize>(outRgba.size()));
+    if (!resultArray) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(
+        resultArray,
+        0,
+        static_cast<jsize>(outRgba.size()),
+        reinterpret_cast<const jbyte*>(outRgba.data())
+    );
+    return resultArray;
+}
+
+JNIEXPORT void JNICALL
+Java_com_topaz_enhancer_native_NativeFaceRestorer_release(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    if (gFaceRestorer) {
+        gFaceRestorer->release();
+        gFaceRestorer.reset();
+    }
 }
 
 } // extern "C"

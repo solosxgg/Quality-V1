@@ -10,11 +10,15 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.topaz.enhancer.face.FaceRecoveryPipeline
+import com.topaz.enhancer.models.DownloadableModelState
+import com.topaz.enhancer.models.ModelManager
 import com.topaz.enhancer.native.NativeUpscaler
 import com.topaz.enhancer.video.VideoPipeline
 import com.topaz.enhancer.video.VideoUpscaleService
 import com.topaz.enhancer.video.VideoJobStateHolder
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,7 +34,8 @@ sealed interface EnhancerUiState {
     data class Processing(
         val progress: Int,
         val isVulkan: Boolean,
-        val elapsedMs: Long
+        val elapsedMs: Long,
+        val stageLabel: String = "Upscaling photo..."
     ) : EnhancerUiState
 
     data class Result(
@@ -39,7 +44,9 @@ sealed interface EnhancerUiState {
         val fullResFilePath: String? = null,
         val isVulkan: Boolean,
         val elapsedMs: Long,
-        val savedMessage: String? = null
+        val savedMessage: String? = null,
+        val scaleUsed: Int = 4,
+        val facesRestored: Int = 0
     ) : EnhancerUiState
 
     data class Error(val message: String) : EnhancerUiState
@@ -48,8 +55,16 @@ sealed interface EnhancerUiState {
 class EnhancerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val upscaler = NativeUpscaler()
+    private val modelManager = ModelManager(application)
+    private val faceRecoveryPipeline = FaceRecoveryPipeline()
+
     private val _uiState = MutableStateFlow<EnhancerUiState>(EnhancerUiState.Idle)
     val uiState: StateFlow<EnhancerUiState> = _uiState.asStateFlow()
+
+    val downloadableModels: StateFlow<List<DownloadableModelState>> = modelManager.models
+
+    private val _showModelsSheet = MutableStateFlow(false)
+    val showModelsSheet: StateFlow<Boolean> = _showModelsSheet.asStateFlow()
 
     private var upscaleJob: Job? = null
     private var currentModelPath: String? = null
@@ -71,6 +86,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
     private val _polishStrength = MutableStateFlow(EnhancementPreset.TOPAZ_CRISP.defaultPolishStrength)
     val polishStrength: StateFlow<Float> = _polishStrength.asStateFlow()
+
+    private val _enableFaceRecovery = MutableStateFlow(false)
+    val enableFaceRecovery: StateFlow<Boolean> = _enableFaceRecovery.asStateFlow()
+
+    private val _faceStrength = MutableStateFlow(0.75f)
+    val faceStrength: StateFlow<Float> = _faceStrength.asStateFlow()
 
     private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
     val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
@@ -107,6 +128,40 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
     fun setPolishStrength(strength: Float) {
         _polishStrength.value = strength.coerceIn(0f, 1f)
+    }
+
+    fun setEnableFaceRecovery(enabled: Boolean) {
+        if (enabled && !modelManager.isGfpganInstalled()) {
+            _enableFaceRecovery.value = true
+            _showModelsSheet.value = true
+        } else {
+            _enableFaceRecovery.value = enabled
+        }
+    }
+
+    fun setFaceStrength(strength: Float) {
+        _faceStrength.value = strength.coerceIn(0f, 1f)
+    }
+
+    fun openModelsSheet() {
+        modelManager.refreshStatus()
+        _showModelsSheet.value = true
+    }
+
+    fun dismissModelsSheet() {
+        _showModelsSheet.value = false
+    }
+
+    fun downloadModel(modelId: String) {
+        modelManager.downloadModel(modelId)
+    }
+
+    fun cancelModelDownload(modelId: String) {
+        modelManager.cancelDownload(modelId)
+    }
+
+    fun deleteModel(modelId: String) {
+        modelManager.deleteModel(modelId)
     }
 
     fun selectVideo(uri: Uri) {
@@ -185,128 +240,215 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         upscaleJob?.cancel()
         upscaleJob = viewModelScope.launch {
             val startTime = System.currentTimeMillis()
-            _uiState.value = EnhancerUiState.Processing(progress = 0, isVulkan = false, elapsedMs = 0L)
-
-            val context = getApplication<Application>()
-
-            val inputBitmap = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val decoded = BitmapFactory.decodeStream(stream)
-                    if (decoded != null && decoded.config != Bitmap.Config.ARGB_8888) {
-                        decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
-                    } else {
-                        decoded
-                    }
-                }
-            }
-
-            if (inputBitmap == null) {
-                _uiState.value = EnhancerUiState.Error("Failed to decode selected image.")
-                return@launch
-            }
-
-            val modelPath = _selectedPreset.value.modelAssetPath
-            val initOk = withContext(Dispatchers.Default) {
-                if (currentModelPath != modelPath) {
-                    upscaler.nativeRelease()
-                    val ok = upscaler.nativeInit(context.assets, modelPath)
-                    currentModelPath = if (ok) modelPath else null
-                }
-                currentModelPath == modelPath
-            }
-
-            if (!initOk) {
-                _uiState.value = EnhancerUiState.Error(
-                    "Failed to load AI model. Run scripts/setup_deps.sh to download NCNN & model files."
-                )
-                return@launch
-            }
-
-            val isVulkan = upscaler.nativeIsUsingVulkan()
             _uiState.value = EnhancerUiState.Processing(
                 progress = 0,
-                isVulkan = isVulkan,
-                elapsedMs = System.currentTimeMillis() - startTime
+                isVulkan = false,
+                elapsedMs = 0L,
+                stageLabel = "Upscaling photo..."
             )
 
-            val timerJob = launch {
-                while (isActive) {
-                    delay(200)
-                    val current = _uiState.value
-                    if (current is EnhancerUiState.Processing) {
-                        _uiState.value = current.copy(
-                            elapsedMs = System.currentTimeMillis() - startTime
-                        )
+            val context = getApplication<Application>()
+            var inputBitmap: Bitmap? = null
+            var outBitmap: Bitmap? = null
+            var timerJob: Job? = null
+
+            try {
+                inputBitmap = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val decoded = BitmapFactory.decodeStream(stream)
+                        if (decoded != null && decoded.config != Bitmap.Config.ARGB_8888) {
+                            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+                        } else {
+                            decoded
+                        }
                     }
                 }
-            }
 
-            val targetScale = _scale.value
-            val polish = _polishStrength.value
-            val outBitmap = Bitmap.createBitmap(
-                inputBitmap.width * targetScale,
-                inputBitmap.height * targetScale,
-                Bitmap.Config.ARGB_8888
-            )
+                if (inputBitmap == null) {
+                    _uiState.value = EnhancerUiState.Error("Failed to decode selected image.")
+                    return@launch
+                }
 
-            var lastProgressEmitMs = 0L
-            val resultCode = withContext(Dispatchers.Default) {
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap, polish, targetScale) { pct ->
-                    val now = System.currentTimeMillis()
-                    if (now - lastProgressEmitMs >= 200L || pct >= 100) {
-                        lastProgressEmitMs = now
+                val modelPath = _selectedPreset.value.modelAssetPath
+                val initOk = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    if (currentModelPath != modelPath) {
+                        upscaler.nativeRelease()
+                        val ok = upscaler.nativeInit(context.assets, modelPath)
+                        currentModelPath = if (ok) modelPath else null
+                    }
+                    currentModelPath == modelPath
+                }
+
+                if (!initOk) {
+                    inputBitmap.recycle()
+                    _uiState.value = EnhancerUiState.Error(
+                        "Failed to load AI model. Run scripts/setup_deps.sh to download NCNN & model files."
+                    )
+                    return@launch
+                }
+
+                val isVulkan = upscaler.nativeIsUsingVulkan()
+                val gfpganPaths = if (_enableFaceRecovery.value) modelManager.getGfpganModelPaths() else null
+                val runFaceRecovery = gfpganPaths != null
+
+                _uiState.value = EnhancerUiState.Processing(
+                    progress = 0,
+                    isVulkan = isVulkan,
+                    elapsedMs = System.currentTimeMillis() - startTime,
+                    stageLabel = "Upscaling photo..."
+                )
+
+                timerJob = launch {
+                    while (isActive) {
+                        delay(200)
                         val current = _uiState.value
                         if (current is EnhancerUiState.Processing) {
                             _uiState.value = current.copy(
-                                progress = pct,
-                                elapsedMs = now - startTime
+                                elapsedMs = System.currentTimeMillis() - startTime
                             )
                         }
                     }
                 }
-            }
 
-            timerJob.cancel()
-            val totalMs = System.currentTimeMillis() - startTime
+                val targetScale = _scale.value
+                val polish = _polishStrength.value
+                val faceStrength = _faceStrength.value
 
-            when (resultCode) {
-                NativeUpscaler.RESULT_SUCCESS -> {
-                    val (previewBefore, previewAfter, fullResPath) = withContext(Dispatchers.IO) {
-                        val tempFile = File(context.cacheDir, "topaz_fullres_${System.currentTimeMillis()}.png")
-                        tempFile.outputStream().use { out ->
-                            outBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                outBitmap = Bitmap.createBitmap(
+                    inputBitmap.width * targetScale,
+                    inputBitmap.height * targetScale,
+                    Bitmap.Config.ARGB_8888
+                )
+
+                val upscaleWeight = if (runFaceRecovery) 0.70f else 1.0f
+                val upscalePolish = if (runFaceRecovery) 0f else polish
+                var lastProgressEmitMs = 0L
+
+                val resultCode = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    upscaler.nativeUpscaleBitmap(inputBitmap, outBitmap, upscalePolish, targetScale) { pct ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastProgressEmitMs >= 200L || pct >= 100) {
+                            lastProgressEmitMs = now
+                            val weightedPct = (pct * upscaleWeight).toInt().coerceIn(0, 100)
+                            val current = _uiState.value
+                            if (current is EnhancerUiState.Processing) {
+                                _uiState.value = current.copy(
+                                    progress = weightedPct,
+                                    elapsedMs = now - startTime,
+                                    stageLabel = "Upscaling photo..."
+                                )
+                            }
                         }
-                        val beforePreview = downsampleForPreview(inputBitmap, 2048)
-                        val afterPreview = downsampleForPreview(outBitmap, 2048)
-                        if (beforePreview !== inputBitmap) inputBitmap.recycle()
-                        if (afterPreview !== outBitmap) outBitmap.recycle()
-                        Triple(beforePreview, afterPreview, tempFile.absolutePath)
                     }
-                    _uiState.value = EnhancerUiState.Result(
-                        beforeBitmap = previewBefore,
-                        afterBitmap = previewAfter,
-                        fullResFilePath = fullResPath,
-                        isVulkan = isVulkan,
-                        elapsedMs = totalMs
-                    )
                 }
-                NativeUpscaler.RESULT_CANCELLED -> {
+
+                if (resultCode == NativeUpscaler.RESULT_CANCELLED) {
+                    timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
                     _uiState.value = EnhancerUiState.Idle
+                    return@launch
                 }
-                else -> {
+                if (resultCode != NativeUpscaler.RESULT_SUCCESS) {
+                    timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
                     _uiState.value = EnhancerUiState.Error("Upscaling failed (native error $resultCode).")
+                    return@launch
                 }
+
+                var facesRestoredCount = 0
+                if (runFaceRecovery && gfpganPaths != null) {
+                    _uiState.value = EnhancerUiState.Processing(
+                        progress = 72,
+                        isVulkan = isVulkan,
+                        elapsedMs = System.currentTimeMillis() - startTime,
+                        stageLabel = "Detecting faces..."
+                    )
+
+                    val faceResult = withContext(Dispatchers.IO) {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        faceRecoveryPipeline.restoreFaces(
+                            upscaledBitmap = outBitmap,
+                            paramPath = gfpganPaths.first,
+                            binPath = gfpganPaths.second,
+                            faceStrength = faceStrength
+                        ) { faceIdx, totalFaces ->
+                            val faceFrac = if (totalFaces > 0) faceIdx.toFloat() / totalFaces.toFloat() else 1f
+                            val pct = (72 + (faceFrac * 22f).toInt()).coerceIn(72, 94)
+                            _uiState.value = EnhancerUiState.Processing(
+                                progress = pct,
+                                isVulkan = isVulkan,
+                                elapsedMs = System.currentTimeMillis() - startTime,
+                                stageLabel = "Restoring face $faceIdx / $totalFaces..."
+                            )
+                        }
+                    }
+                    facesRestoredCount = faceResult.facesRestored
+
+                    if (polish > 0.001f) {
+                        _uiState.value = EnhancerUiState.Processing(
+                            progress = 96,
+                            isVulkan = isVulkan,
+                            elapsedMs = System.currentTimeMillis() - startTime,
+                            stageLabel = "Applying Topaz polish..."
+                        )
+                        withContext(Dispatchers.IO) {
+                            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                            upscaler.nativePolishBitmap(outBitmap, polish)
+                        }
+                    }
+                }
+
+                timerJob.cancel()
+                val totalMs = System.currentTimeMillis() - startTime
+
+                val (previewBefore, previewAfter, fullResPath) = withContext(Dispatchers.IO) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    val tempFile = File(context.cacheDir, "topaz_fullres_${System.currentTimeMillis()}.png")
+                    tempFile.outputStream().use { out ->
+                        outBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    val beforePreview = downsampleForPreview(inputBitmap, 2048)
+                    val afterPreview = downsampleForPreview(outBitmap, 2048)
+                    if (beforePreview !== inputBitmap) inputBitmap.recycle()
+                    if (afterPreview !== outBitmap) outBitmap.recycle()
+                    Triple(beforePreview, afterPreview, tempFile.absolutePath)
+                }
+
+                // Ownership transferred to Result previews
+                inputBitmap = null
+                outBitmap = null
+
+                _uiState.value = EnhancerUiState.Result(
+                    beforeBitmap = previewBefore,
+                    afterBitmap = previewAfter,
+                    fullResFilePath = fullResPath,
+                    isVulkan = isVulkan,
+                    elapsedMs = totalMs,
+                    scaleUsed = targetScale,
+                    facesRestored = facesRestoredCount
+                )
+            } catch (_: CancellationException) {
+                timerJob?.cancel()
+                outBitmap?.recycle()
+                inputBitmap?.recycle()
+                _uiState.value = EnhancerUiState.Idle
+            } catch (e: Exception) {
+                timerJob?.cancel()
+                outBitmap?.recycle()
+                inputBitmap?.recycle()
+                _uiState.value = EnhancerUiState.Error(e.message ?: "Unexpected photo processing error.")
             }
         }
     }
 
     fun cancelProcessing() {
         upscaler.nativeCancel()
+        upscaleJob?.cancel()
     }
 
     fun resetToIdle() {

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
@@ -49,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -64,6 +66,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.topaz.enhancer.models.ModelDownloadStatus
+import com.topaz.enhancer.models.ModelManager
+import com.topaz.enhancer.models.ModelManagerSheet
 import com.topaz.enhancer.ui.components.BeforeAfterSlider
 import com.topaz.enhancer.ui.theme.TopazEnhancerTheme
 import java.io.File
@@ -81,6 +86,16 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    if (showModelsSheet) {
+        ModelManagerSheet(
+            downloadableModels = downloadableModels,
+            onDownload = viewModel::downloadModel,
+            onCancelDownload = viewModel::cancelModelDownload,
+            onDeleteModel = viewModel::deleteModel,
+            onDismiss = viewModel::dismissModelsSheet
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,6 +110,14 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     val enableRife by viewModel.enableRife.collectAsState()
     val sceneCutGuard by viewModel.sceneCutGuard.collectAsState()
     val polishStrength by viewModel.polishStrength.collectAsState()
+    val enableFaceRecovery by viewModel.enableFaceRecovery.collectAsState()
+    val faceStrength by viewModel.faceStrength.collectAsState()
+    val downloadableModels by viewModel.downloadableModels.collectAsState()
+    val showModelsSheet by viewModel.showModelsSheet.collectAsState()
+
+    val isGfpganInstalled = downloadableModels
+        .firstOrNull { it.spec.id == ModelManager.GFPGAN_MODEL_ID }
+        ?.status == ModelDownloadStatus.INSTALLED
 
     val selectedVideoUri by viewModel.selectedVideoUri.collectAsState()
     val videoMetadata by viewModel.videoMetadata.collectAsState()
@@ -140,6 +163,16 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                         )
                     }
                 },
+                actions = {
+                    TextButton(onClick = viewModel::openModelsSheet) {
+                        Icon(
+                            imageVector = Icons.Default.Memory,
+                            contentDescription = "Manage AI Models"
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Models")
+                    }
+                },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
@@ -174,9 +207,15 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                     selectedPreset = selectedPreset,
                     scale = scale,
                     polishStrength = polishStrength,
+                    enableFaceRecovery = enableFaceRecovery,
+                    faceStrength = faceStrength,
+                    isGfpganInstalled = isGfpganInstalled,
                     onSelectPreset = viewModel::selectPreset,
                     onSelectScale = viewModel::setScale,
                     onPolishChange = viewModel::setPolishStrength,
+                    onEnableFaceRecoveryChange = viewModel::setEnableFaceRecovery,
+                    onFaceStrengthChange = viewModel::setFaceStrength,
+                    onOpenModelsSheet = viewModel::openModelsSheet,
                     onPickPhoto = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -226,6 +265,16 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                 )
             }
         }
+    }
+
+    if (showModelsSheet) {
+        ModelManagerSheet(
+            downloadableModels = downloadableModels,
+            onDownload = viewModel::downloadModel,
+            onCancelDownload = viewModel::cancelModelDownload,
+            onDeleteModel = viewModel::deleteModel,
+            onDismiss = viewModel::dismissModelsSheet
+        )
     }
 }
 
@@ -326,9 +375,15 @@ private fun PhotoTab(
     selectedPreset: EnhancementPreset,
     scale: Int,
     polishStrength: Float,
+    enableFaceRecovery: Boolean,
+    faceStrength: Float,
+    isGfpganInstalled: Boolean,
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectScale: (Int) -> Unit,
     onPolishChange: (Float) -> Unit,
+    onEnableFaceRecoveryChange: (Boolean) -> Unit,
+    onFaceStrengthChange: (Float) -> Unit,
+    onOpenModelsSheet: () -> Unit,
     onPickPhoto: () -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
@@ -352,7 +407,79 @@ private fun PhotoTab(
                     onPolishChange = onPolishChange
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Face Recovery (GFPGAN)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isGfpganInstalled) {
+                                        "Offline AI face restoration with feathered blending"
+                                    } else {
+                                        "Requires GFPGAN v1.4 model (~324 MB)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isGfpganInstalled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
+                            Switch(
+                                checked = enableFaceRecovery,
+                                onCheckedChange = onEnableFaceRecoveryChange
+                            )
+                        }
+
+                        if (enableFaceRecovery && !isGfpganInstalled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenModelsSheet,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Download GFPGAN Model in Models")
+                            }
+                        }
+
+                        if (enableFaceRecovery) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Face Strength",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${(faceStrength * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = faceStrength,
+                                onValueChange = onFaceStrengthChange,
+                                valueRange = 0f..1f
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
                     text = "Offline AI Photo Upscaler",
@@ -360,7 +487,7 @@ private fun PhotoTab(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Tiled NCNN-Vulkan inference + FidelityFX CAS Topaz polish. Zero cloud uploads.",
+                    text = "Tiled NCNN-Vulkan inference + GFPGAN face recovery + FidelityFX CAS polish. Zero cloud uploads.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -383,7 +510,7 @@ private fun PhotoTab(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Enhancing Photo (${uiState.progress}%)",
+                    text = "${uiState.stageLabel} (${uiState.progress}%)",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -415,24 +542,36 @@ private fun PhotoTab(
 
         is EnhancerUiState.Result -> {
             Column(modifier = Modifier.fillMaxSize()) {
+                val afterTag = if (uiState.facesRestored > 0) {
+                    "AFTER (${uiState.scaleUsed}x + ${uiState.facesRestored}F)"
+                } else {
+                    "AFTER (${uiState.scaleUsed}x AI)"
+                }
                 BeforeAfterSlider(
                     beforeBitmap = uiState.beforeBitmap,
                     afterBitmap = uiState.afterBitmap,
+                    afterLabel = afterTag,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                val faceSuffix = if (uiState.facesRestored > 0) {
+                    " • ${uiState.facesRestored} face(s) restored"
+                } else {
+                    ""
+                }
                 Text(
                     text = String.format(
                         Locale.US,
-                        "%dx%d → %dx%d • %.1fs (%s)",
+                        "%dx%d → %dx%d • %.1fs (%s)%s",
                         uiState.beforeBitmap.width,
                         uiState.beforeBitmap.height,
                         uiState.afterBitmap.width,
                         uiState.afterBitmap.height,
                         uiState.elapsedMs / 1000f,
-                        if (uiState.isVulkan) "Vulkan GPU" else "CPU"
+                        if (uiState.isVulkan) "Vulkan GPU" else "CPU",
+                        faceSuffix
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -485,6 +624,16 @@ private fun PhotoTab(
                 }
             }
         }
+    }
+
+    if (showModelsSheet) {
+        ModelManagerSheet(
+            downloadableModels = downloadableModels,
+            onDownload = viewModel::downloadModel,
+            onCancelDownload = viewModel::cancelModelDownload,
+            onDeleteModel = viewModel::deleteModel,
+            onDismiss = viewModel::dismissModelsSheet
+        )
     }
 }
 
@@ -759,6 +908,16 @@ private fun VideoTab(
             }
         }
     }
+
+    if (showModelsSheet) {
+        ModelManagerSheet(
+            downloadableModels = downloadableModels,
+            onDownload = viewModel::downloadModel,
+            onCancelDownload = viewModel::cancelModelDownload,
+            onDeleteModel = viewModel::deleteModel,
+            onDismiss = viewModel::dismissModelsSheet
+        )
+    }
 }
 
 private fun formatResolutionLabel(width: Int, height: Int): String {
@@ -866,5 +1025,15 @@ private fun VideoProgressCard(
                 Text("Cancel")
             }
         }
+    }
+
+    if (showModelsSheet) {
+        ModelManagerSheet(
+            downloadableModels = downloadableModels,
+            onDownload = viewModel::downloadModel,
+            onCancelDownload = viewModel::cancelModelDownload,
+            onDeleteModel = viewModel::deleteModel,
+            onDismiss = viewModel::dismissModelsSheet
+        )
     }
 }

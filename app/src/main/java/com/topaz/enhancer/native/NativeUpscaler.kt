@@ -47,4 +47,9 @@ class NativeUpscaler {
         height: Int,
         polishStrength: Float
     )
+
+    external fun nativePolishBitmap(
+        bitmap: Bitmap,
+        polishStrength: Float
+    )
 }
