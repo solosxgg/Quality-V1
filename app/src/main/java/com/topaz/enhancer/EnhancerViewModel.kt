@@ -248,12 +248,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             )
 
             val context = getApplication<Application>()
-            var inputBitmap: Bitmap? = null
-            var outBitmap: Bitmap? = null
+            var cleanupInputBitmap: Bitmap? = null
+            var cleanupOutBitmap: Bitmap? = null
             var timerJob: Job? = null
 
             try {
-                inputBitmap = withContext(Dispatchers.IO) {
+                val decodedInput = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         val decoded = BitmapFactory.decodeStream(stream)
@@ -265,10 +265,13 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
-                if (inputBitmap == null) {
+                if (decodedInput == null) {
                     _uiState.value = EnhancerUiState.Error("Failed to decode selected image.")
                     return@launch
                 }
+
+                val inputBitmap: Bitmap = decodedInput
+                cleanupInputBitmap = inputBitmap
 
                 val modelPath = _selectedPreset.value.modelAssetPath
                 val initOk = withContext(Dispatchers.IO) {
@@ -283,6 +286,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
                 if (!initOk) {
                     inputBitmap.recycle()
+                    cleanupInputBitmap = null
                     _uiState.value = EnhancerUiState.Error(
                         "Failed to load AI model. Run scripts/setup_deps.sh to download NCNN & model files."
                     )
@@ -316,11 +320,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val polish = _polishStrength.value
                 val faceStrength = _faceStrength.value
 
-                outBitmap = Bitmap.createBitmap(
+                val outBitmap: Bitmap = Bitmap.createBitmap(
                     inputBitmap.width * targetScale,
                     inputBitmap.height * targetScale,
                     Bitmap.Config.ARGB_8888
                 )
+                cleanupOutBitmap = outBitmap
 
                 val upscaleWeight = if (runFaceRecovery) 0.70f else 1.0f
                 val upscalePolish = if (runFaceRecovery) 0f else polish
@@ -349,6 +354,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
+                    cleanupOutBitmap = null
+                    cleanupInputBitmap = null
                     _uiState.value = EnhancerUiState.Idle
                     return@launch
                 }
@@ -356,6 +363,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
+                    cleanupOutBitmap = null
+                    cleanupInputBitmap = null
                     _uiState.value = EnhancerUiState.Error("Upscaling failed (native error $resultCode).")
                     return@launch
                 }
@@ -420,8 +429,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 // Ownership transferred to Result previews
-                inputBitmap = null
-                outBitmap = null
+                cleanupInputBitmap = null
+                cleanupOutBitmap = null
 
                 _uiState.value = EnhancerUiState.Result(
                     beforeBitmap = previewBefore,
@@ -434,13 +443,13 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 )
             } catch (_: CancellationException) {
                 timerJob?.cancel()
-                outBitmap?.recycle()
-                inputBitmap?.recycle()
+                cleanupOutBitmap?.takeIf { !it.isRecycled }?.recycle()
+                cleanupInputBitmap?.takeIf { !it.isRecycled }?.recycle()
                 _uiState.value = EnhancerUiState.Idle
             } catch (e: Exception) {
                 timerJob?.cancel()
-                outBitmap?.recycle()
-                inputBitmap?.recycle()
+                cleanupOutBitmap?.takeIf { !it.isRecycled }?.recycle()
+                cleanupInputBitmap?.takeIf { !it.isRecycled }?.recycle()
                 _uiState.value = EnhancerUiState.Error(e.message ?: "Unexpected photo processing error.")
             }
         }

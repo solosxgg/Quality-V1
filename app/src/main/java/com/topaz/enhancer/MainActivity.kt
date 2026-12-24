@@ -86,16 +86,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    if (showModelsSheet) {
-        ModelManagerSheet(
-            downloadableModels = downloadableModels,
-            onDownload = viewModel::downloadModel,
-            onCancelDownload = viewModel::cancelModelDownload,
-            onDeleteModel = viewModel::deleteModel,
-            onDismiss = viewModel::dismissModelsSheet
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -625,16 +615,6 @@ private fun PhotoTab(
             }
         }
     }
-
-    if (showModelsSheet) {
-        ModelManagerSheet(
-            downloadableModels = downloadableModels,
-            onDownload = viewModel::downloadModel,
-            onCancelDownload = viewModel::cancelModelDownload,
-            onDeleteModel = viewModel::deleteModel,
-            onDismiss = viewModel::dismissModelsSheet
-        )
-    }
 }
 
 @Composable
@@ -908,16 +888,6 @@ private fun VideoTab(
             }
         }
     }
-
-    if (showModelsSheet) {
-        ModelManagerSheet(
-            downloadableModels = downloadableModels,
-            onDownload = viewModel::downloadModel,
-            onCancelDownload = viewModel::cancelModelDownload,
-            onDeleteModel = viewModel::deleteModel,
-            onDismiss = viewModel::dismissModelsSheet
-        )
-    }
 }
 
 private fun formatResolutionLabel(width: Int, height: Int): String {
@@ -1025,15 +995,5 @@ private fun VideoProgressCard(
                 Text("Cancel")
             }
         }
-    }
-
-    if (showModelsSheet) {
-        ModelManagerSheet(
-            downloadableModels = downloadableModels,
-            onDownload = viewModel::downloadModel,
-            onCancelDownload = viewModel::cancelModelDownload,
-            onDeleteModel = viewModel::deleteModel,
-            onDismiss = viewModel::dismissModelsSheet
-        )
     }
 }
