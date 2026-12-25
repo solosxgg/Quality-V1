@@ -491,7 +491,7 @@ class FaceRecoveryPipeline {
             }
 
             var restoredCount = 0
-            val usedVulkan = restorer.isUsingVulkan()
+            var usedVulkan = restorer.isUsingVulkan()
 
             try {
                 val totalFaces = faceBoxes.size
@@ -505,7 +505,7 @@ class FaceRecoveryPipeline {
                     val cropW = cropRect.third
                     val cropH = cropRect.fourth
 
-                    // Extract ARGB ints and pack into RGBA bytes for native GFPGAN inference
+                    // Extract ARGB ints and pack explicitly as [R, G, B, A] bytes for native GFPGAN inference
                     val cropPixels = IntArray(cropW * cropH)
                     upscaledBitmap.getPixels(cropPixels, 0, cropW, x0, y0, cropW, cropH)
 
@@ -513,15 +513,15 @@ class FaceRecoveryPipeline {
                     for (i in cropPixels.indices) {
                         val argb = cropPixels[i]
                         val byteIdx = i * 4
-                        cropRgba[byteIdx + 0] = ((argb ushr 16) and 0xFF).toByte()
-                        cropRgba[byteIdx + 1] = ((argb ushr 8) and 0xFF).toByte()
+                        cropRgba[byteIdx + 0] = ((argb shr 16) and 0xFF).toByte()
+                        cropRgba[byteIdx + 1] = ((argb shr 8) and 0xFF).toByte()
                         cropRgba[byteIdx + 2] = (argb and 0xFF).toByte()
                         cropRgba[byteIdx + 3] = ((argb ushr 24) and 0xFF).toByte()
                     }
 
                     currentCoroutineContext().ensureActive()
 
-                    // 3. Run GFPGAN 512x512 face restoration
+                    // 3. Run GFPGAN 512x512 face restoration (includes YCbCr skin-tone color lock)
                     val restoredRgba = restorer.restoreFaceRgba(cropRgba, cropW, cropH) ?: continue
                     if (restoredRgba.size < cropW * cropH * 4) continue
 
@@ -542,6 +542,7 @@ class FaceRecoveryPipeline {
                     upscaledBitmap.setPixels(cropPixels, 0, cropW, x0, y0, cropW, cropH)
                     restoredCount++
                 }
+                usedVulkan = restorer.isUsingVulkan()
             } finally {
                 restorer.release()
             }
