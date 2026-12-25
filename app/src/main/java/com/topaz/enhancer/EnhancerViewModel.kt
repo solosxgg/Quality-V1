@@ -26,6 +26,7 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -558,6 +559,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 _isVideoAutopilotRunning.value = false
             }
             if (rec != null && _videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
+                val sourceFps = _videoMetadata.value?.fps?.takeIf { it > 0f } ?: rec.detectedFps
+                val keepSmoothMotionOff = sourceFps >= 55f
                 updateVideoSettings { vs ->
                     vs.copy(
                         modelAssetPath = rec.modelAssetPath,
@@ -565,10 +568,15 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                         topazParams = rec.params,
                         enableFaceRecovery = rec.enableFaceRecovery,
                         faceStrength = rec.faceStrength,
+                        enableRife = if (keepSmoothMotionOff) false else vs.enableRife,
                         activeCustomPresetId = null
                     )
                 }
-                _videoAutopilotBadge.value = rec.badgeText
+                _videoAutopilotBadge.value = if (keepSmoothMotionOff) {
+                    "${rec.badgeText} • Native ${sourceFps.roundToInt()}fps kept"
+                } else {
+                    rec.badgeText
+                }
                 recomputeProjectedExportPlan()
             } else if (_videoSettings.value.preset == EnhancementPreset.AUTOPILOT) {
                 _videoAutopilotBadge.value = "Autopilot fallback: Proteus (${_videoSettings.value.scale}x)"
@@ -611,7 +619,11 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                         val bmp = retriever.getFrameAtTime(targetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         val argb = if (bmp != null && bmp.config != Bitmap.Config.ARGB_8888) {
-                            bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+                            try {
+                                bmp.copy(Bitmap.Config.ARGB_8888, false)
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
                         } else {
                             bmp
                         }
@@ -717,7 +729,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val elapsedMs = System.currentTimeMillis() - startTime
                 val (beforePreview, afterPreview) = withContext(Dispatchers.IO) {
                     val bPrev = downsampleForPreview(inputForPreview, 2048)
-                    val aPrev = downsampleForPreview(resultBitmap, 2048)
+                    val aPrev = try {
+                        downsampleForPreview(resultBitmap, 2048)
+                    } catch (t: Throwable) {
+                        if (bPrev !== inputForPreview && !bPrev.isRecycled) bPrev.recycle()
+                        throw t
+                    }
                     bPrev to aPrev
                 }
 

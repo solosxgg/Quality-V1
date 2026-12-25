@@ -22,8 +22,11 @@ data class ResolvedEncoderPlan(
     val outFps: Float,
     val bitrateBps: Int,
     val colorFormat: Int,
+    val byteBufferColorFormat: Int,
     val wasDownscaled: Boolean,
     val downscaleNotice: String?,
+    val wasFpsCapped: Boolean,
+    val fpsNotice: String?,
     val estimatedSizeBytes: Long
 )
 
@@ -121,13 +124,19 @@ object VideoEncoderHelper {
         }
         val videoCaps = codecCaps?.videoCapabilities
         val preferredColorFormat = selectPreferredColorFormat(codecCaps?.colorFormats)
+        val byteBufferColorFormat = selectByteBufferColorFormat(codecCaps?.colorFormats)
 
-        val (fitCodedW, fitCodedH) = fitDimensionsToEncoder(
+        val fitted = fitDimensionsAndRateToEncoder(
             desiredW = desiredCodedW,
             desiredH = desiredCodedH,
-            fps = safeFps,
+            requestedFps = safeFps,
             videoCaps = videoCaps
         )
+        val fitCodedW = fitted.width
+        val fitCodedH = fitted.height
+        val effectiveFps = fitted.fps
+        val alignW = fitted.alignW
+        val alignH = fitted.alignH
 
         val wasDownscaled = fitCodedW != desiredCodedW || fitCodedH != desiredCodedH
         val isSwapped = rotation == 90 || rotation == 270
@@ -136,14 +145,27 @@ object VideoEncoderHelper {
         val desiredDisplayW = if (isSwapped) desiredCodedH else desiredCodedW
         val desiredDisplayH = if (isSwapped) desiredCodedW else desiredCodedH
 
-        val downscaleNotice = if (wasDownscaled) {
-            "${scale}x output (${desiredDisplayW}×${desiredDisplayH}) exceeds hardware encoder limit; fitted to ${outDisplayW}×${outDisplayH}"
+        val alignedDesiredW = alignDown(desiredCodedW, alignW)
+        val alignedDesiredH = alignDown(desiredCodedH, alignH)
+        val wasSignificantlyDownscaled = fitCodedW < alignedDesiredW || fitCodedH < alignedDesiredH
+
+        val downscaleNotice = when {
+            wasSignificantlyDownscaled ->
+                "${scale}x output (${desiredDisplayW}×${desiredDisplayH}) exceeds hardware encoder limit; fitted to ${outDisplayW}×${outDisplayH}"
+            wasDownscaled ->
+                "Aligned ${desiredDisplayW}×${desiredDisplayH} → ${outDisplayW}×${outDisplayH} for hardware encoder compatibility"
+            else -> null
+        }
+
+        val wasFpsCapped = effectiveFps < safeFps - 0.5f
+        val fpsNotice = if (wasFpsCapped) {
+            "${safeFps.roundToInt()}fps exceeds hardware encoder limit at ${outDisplayW}×${outDisplayH}; encoder paced at ${effectiveFps.roundToInt()}fps"
         } else {
             null
         }
 
         val bpp = bitrateTier.bppFor(effectiveCodec)
-        val rawBitrate = (fitCodedW.toDouble() * fitCodedH.toDouble() * safeFps.toDouble() * bpp).toLong()
+        val rawBitrate = (fitCodedW.toDouble() * fitCodedH.toDouble() * effectiveFps.toDouble() * bpp).toLong()
         var clampedBitrate = rawBitrate.coerceIn(MIN_TARGET_BITRATE_BPS, MAX_TARGET_BITRATE_BPS)
 
         val bitrateRange = videoCaps?.bitrateRange
@@ -167,13 +189,28 @@ object VideoEncoderHelper {
             outCodedHeight = fitCodedH,
             outDisplayWidth = outDisplayW,
             outDisplayHeight = outDisplayH,
-            outFps = safeFps,
+            outFps = effectiveFps,
             bitrateBps = bitrateBps,
             colorFormat = preferredColorFormat,
+            byteBufferColorFormat = byteBufferColorFormat,
             wasDownscaled = wasDownscaled,
             downscaleNotice = downscaleNotice,
+            wasFpsCapped = wasFpsCapped,
+            fpsNotice = fpsNotice,
             estimatedSizeBytes = estimatedSizeBytes
         )
+    }
+
+    private fun selectByteBufferColorFormat(formats: IntArray?): Int {
+        if (formats != null) {
+            if (formats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar)) {
+                return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+            }
+            if (formats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar)) {
+                return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+            }
+        }
+        return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
     }
 
     private fun selectPreferredColorFormat(formats: IntArray?): Int {
@@ -192,23 +229,37 @@ object VideoEncoderHelper {
         return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
     }
 
-    private fun fitDimensionsToEncoder(
+    private data class FittedEncoderSpec(
+        val width: Int,
+        val height: Int,
+        val fps: Float,
+        val alignW: Int,
+        val alignH: Int
+    )
+
+    private fun fitDimensionsAndRateToEncoder(
         desiredW: Int,
         desiredH: Int,
-        fps: Float,
+        requestedFps: Float,
         videoCaps: MediaCodecInfo.VideoCapabilities?
-    ): Pair<Int, Int> {
+    ): FittedEncoderSpec {
         if (videoCaps == null) {
-            return desiredW to desiredH
+            return FittedEncoderSpec(
+                width = alignDown(desiredW, 16),
+                height = alignDown(desiredH, 16),
+                fps = requestedFps,
+                alignW = 16,
+                alignH = 16
+            )
         }
 
-        val minW = makeEvenUp(videoCaps.supportedWidths.lower.coerceAtLeast(2))
-        val maxW = makeEven(videoCaps.supportedWidths.upper.coerceAtLeast(minW))
-        val minH = makeEvenUp(videoCaps.supportedHeights.lower.coerceAtLeast(2))
-        val maxH = makeEven(videoCaps.supportedHeights.upper.coerceAtLeast(minH))
+        val alignW = resolveAlignment(videoCaps.widthAlignment)
+        val alignH = resolveAlignment(videoCaps.heightAlignment)
 
-        val alignW = ensureEvenAlignment(videoCaps.widthAlignment)
-        val alignH = ensureEvenAlignment(videoCaps.heightAlignment)
+        val minW = alignUp(videoCaps.supportedWidths.lower, alignW)
+        val maxW = alignDown(videoCaps.supportedWidths.upper, alignW).coerceAtLeast(minW)
+        val minH = alignUp(videoCaps.supportedHeights.lower, alignH)
+        val maxH = alignDown(videoCaps.supportedHeights.upper, alignH).coerceAtLeast(minH)
 
         var w = alignDown(desiredW, alignW).coerceIn(minW, maxW)
         var h = alignDown(desiredH, alignH).coerceIn(minH, maxH)
@@ -237,28 +288,91 @@ object VideoEncoderHelper {
             attempts++
         }
 
-        // Also check size+rate capability if size is supported but high-fps+4K exceeds throughput
-        if (isSizeSupportedSafe(videoCaps, w, h) && !areSizeAndRateSupportedSafe(videoCaps, w, h, fps.toDouble())) {
-            var rateW = w
-            var rateH = h
-            var rateScale = candidateScale
-            var rateAttempts = 0
-            while (rateAttempts < 24 && !areSizeAndRateSupportedSafe(videoCaps, rateW, rateH, fps.toDouble())) {
-                rateScale *= 0.92
-                val nextW = alignDown((desiredW * rateScale).roundToInt(), alignW).coerceIn(minW, maxW)
-                val nextH = alignDown((desiredH * rateScale).roundToInt(), alignH).coerceIn(minH, maxH)
-                if (nextW <= minW || nextH <= minH) break
-                rateW = nextW
-                rateH = nextH
-                rateAttempts++
+        var effectiveFps = requestedFps
+        if (isSizeSupportedSafe(videoCaps, w, h) && !areSizeAndRateSupportedSafe(videoCaps, w, h, effectiveFps.toDouble())) {
+            // For high-FPS targets (>60fps, e.g. 60fps * 2 = 120fps), prefer capping FPS to the max
+            // rate supported at the fitted resolution rather than aggressively shrinking resolution.
+            if (effectiveFps > 60f) {
+                val capped = findHighestSupportedFps(videoCaps, w, h, effectiveFps)
+                if (capped != null) {
+                    effectiveFps = capped
+                }
             }
-            if (isSizeSupportedSafe(videoCaps, rateW, rateH) && areSizeAndRateSupportedSafe(videoCaps, rateW, rateH, fps.toDouble())) {
-                w = rateW
-                h = rateH
+
+            // If still unsupported at (w, h, effectiveFps), try modest aspect-preserving downscale
+            if (!areSizeAndRateSupportedSafe(videoCaps, w, h, effectiveFps.toDouble())) {
+                var rateW = w
+                var rateH = h
+                var rateScale = candidateScale
+                var rateAttempts = 0
+                val minDownscaleW = max(minW, alignDown((w * 0.5f).roundToInt(), alignW))
+                val minDownscaleH = max(minH, alignDown((h * 0.5f).roundToInt(), alignH))
+                while (rateAttempts < 16 && !areSizeAndRateSupportedSafe(videoCaps, rateW, rateH, effectiveFps.toDouble())) {
+                    rateScale *= 0.92
+                    val nextW = alignDown((desiredW * rateScale).roundToInt(), alignW).coerceIn(minW, maxW)
+                    val nextH = alignDown((desiredH * rateScale).roundToInt(), alignH).coerceIn(minH, maxH)
+                    if (nextW < minDownscaleW || nextH < minDownscaleH) break
+                    if (nextW == rateW && nextH == rateH) break
+                    rateW = nextW
+                    rateH = nextH
+                    rateAttempts++
+                }
+                if (isSizeSupportedSafe(videoCaps, rateW, rateH) &&
+                    areSizeAndRateSupportedSafe(videoCaps, rateW, rateH, effectiveFps.toDouble())
+                ) {
+                    w = rateW
+                    h = rateH
+                } else {
+                    val fallbackFps = findHighestSupportedFps(videoCaps, w, h, effectiveFps)
+                    if (fallbackFps != null) {
+                        effectiveFps = fallbackFps
+                    }
+                }
             }
         }
 
-        return makeEven(w) to makeEven(h)
+        return FittedEncoderSpec(
+            width = alignDown(w, alignW),
+            height = alignDown(h, alignH),
+            fps = effectiveFps,
+            alignW = alignW,
+            alignH = alignH
+        )
+    }
+
+    private fun findHighestSupportedFps(
+        videoCaps: MediaCodecInfo.VideoCapabilities,
+        w: Int,
+        h: Int,
+        requestedFps: Float
+    ): Float? {
+        val candidates = mutableListOf<Float>()
+        val range = try {
+            videoCaps.getSupportedFrameRatesFor(w, h)
+        } catch (_: Exception) {
+            null
+        }
+        val globalUpper = try {
+            videoCaps.supportedFrameRates?.upper?.toFloat()
+        } catch (_: Exception) {
+            null
+        }
+
+        range?.upper?.toFloat()?.let { upper ->
+            val floored = kotlin.math.floor(upper.toDouble()).toFloat()
+            if (floored >= 15f && floored < requestedFps) candidates += floored
+        }
+        globalUpper?.let { upper ->
+            if (upper >= 15f && upper < requestedFps) candidates += upper
+        }
+        listOf(60f, 50f, 30f, 24f, 15f).forEach { tier ->
+            if (tier < requestedFps) candidates += tier
+        }
+
+        return candidates
+            .distinct()
+            .sortedDescending()
+            .firstOrNull { cand -> areSizeAndRateSupportedSafe(videoCaps, w, h, cand.toDouble()) }
     }
 
     private fun isSizeSupportedSafe(videoCaps: MediaCodecInfo.VideoCapabilities, w: Int, h: Int): Boolean {
@@ -282,22 +396,36 @@ object VideoEncoderHelper {
         }
     }
 
-    private fun ensureEvenAlignment(alignment: Int): Int {
-        val a = alignment.coerceAtLeast(2)
-        return if (a % 2 == 0) a else a * 2
+    private fun resolveAlignment(capAlignment: Int): Int {
+        val safeCap = capAlignment.coerceAtLeast(1)
+        val g = gcd(safeCap, 16)
+        return ((safeCap / g) * 16).coerceAtLeast(16)
+    }
+
+    private fun gcd(a: Int, b: Int): Int {
+        var x = a
+        var y = b
+        while (y != 0) {
+            val t = x % y
+            x = y
+            y = t
+        }
+        return max(1, x)
     }
 
     private fun alignDown(value: Int, alignment: Int): Int {
-        val a = max(2, alignment)
-        return ((value / a) * a).coerceAtLeast(2)
+        val a = max(16, alignment)
+        return ((value / a) * a).coerceAtLeast(a)
+    }
+
+    private fun alignUp(value: Int, alignment: Int): Int {
+        val a = max(16, alignment)
+        val safe = value.coerceAtLeast(a)
+        val rem = safe % a
+        return if (rem == 0) safe else safe + (a - rem)
     }
 
     private fun makeEven(value: Int): Int {
         return (value and 1.inv()).coerceAtLeast(2)
-    }
-
-    private fun makeEvenUp(value: Int): Int {
-        val v = value.coerceAtLeast(2)
-        return if ((v and 1) == 0) v else v + 1
     }
 }

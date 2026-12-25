@@ -27,7 +27,8 @@ data class AutopilotRecommendation(
     val enableFaceRecovery: Boolean,
     val faceStrength: Float,
     val facesDetected: Int,
-    val badgeText: String
+    val badgeText: String,
+    val detectedFps: Float = 0f
 )
 
 object AutopilotAnalyzer {
@@ -54,12 +55,15 @@ object AutopilotAnalyzer {
             val safeFrame = frame ?: return@withContext null
             val origW = metadata?.width?.takeIf { it > 0 } ?: safeFrame.width
             val origH = metadata?.height?.takeIf { it > 0 } ?: safeFrame.height
+            val detectedFps = metadata?.fps?.takeIf { it > 0f }
+                ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                ?: 0f
             analyzeBitmapInternal(
                 bitmap = safeFrame,
                 origWidth = origW,
                 origHeight = origH,
                 isVideo = true
-            )
+            ).copy(detectedFps = detectedFps)
         } catch (_: Exception) {
             null
         } finally {

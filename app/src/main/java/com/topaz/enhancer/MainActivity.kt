@@ -1186,7 +1186,7 @@ private fun VideoTab(
             val inResLabel = formatResolutionLabel(metadata.width, metadata.height)
             val outResLabel = formatResolutionLabel(outW, outH)
             val inFpsInt = metadata.fps.roundToInt().coerceAtLeast(1)
-            val outFps = if (settings.enableRife) metadata.fps * 2f else metadata.fps
+            val outFps = projectedPlan?.outFps ?: if (settings.enableRife) metadata.fps * 2f else metadata.fps
             val outFpsInt = outFps.roundToInt().coerceAtLeast(1)
 
             val trimMs = settings.trimDuration.maxDurationUs?.let { it / 1000L }
@@ -1275,7 +1275,15 @@ private fun VideoTab(
                         color = TopazColors.ErrorRed
                     )
                 }
-                if (settings.enableRife && metadata.fps >= 55f) {
+                projectedPlan?.fpsNotice?.let { notice ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TopazColors.AmberWarn
+                    )
+                }
+                if (settings.enableRife && metadata.fps >= 55f && projectedPlan?.wasFpsCapped != true) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Source is already ~${inFpsInt}fps — 2x FPS will output ~${outFpsInt}fps slow-mo/high-FPS",

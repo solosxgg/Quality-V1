@@ -235,7 +235,17 @@ class VideoPipeline(private val context: Context) {
         var muxerStarted = false
         var faceSession: FaceRecoveryPipeline.VideoFaceSession? = null
 
+        var currentStage = "Setup"
+        var outFrameCount = 0
+        var sceneCutsSkipped = 0
+        var outDisplayWidth = 0
+        var outDisplayHeight = 0
+        var effectiveOutputFps = metadata.fps
+        var outputCodecLabel = codecOption.shortLabel
+        var combinedNotice: String? = null
+
         try {
+            currentStage = "Extractor"
             videoExtractor = MediaExtractor().apply { setDataSource(context, inputUri, null) }
             var videoTrackIndex = -1
             var videoFormat: MediaFormat? = null
@@ -275,15 +285,16 @@ class VideoPipeline(private val context: Context) {
             val rotationDegrees = normalizeRotation(trackRotation)
 
             val inputFps = (readFrameRate(videoFormat) ?: metadata.fps).coerceAtLeast(1f)
-            val outputFps = if (enableRife) inputFps * 2f else inputFps
+            val requestedOutputFps = if (enableRife) inputFps * 2f else inputFps
 
-            // Resolve Pro Export plan (codec capability, even dimensions, VideoCapabilities limits, bitrate)
+            currentStage = "Encode setup"
+            // Resolve Pro Export plan (codec capability, 16px alignment, VideoCapabilities limits, bitrate)
             val encoderPlan = VideoEncoderHelper.resolveEncoderPlan(
                 codedWidth = inWidth,
                 codedHeight = inHeight,
                 rotation = rotationDegrees,
                 scale = scale,
-                fps = outputFps,
+                fps = requestedOutputFps,
                 durationMs = effectiveDurationMs,
                 requestedCodec = codecOption,
                 bitrateTier = bitrateTier
@@ -291,16 +302,23 @@ class VideoPipeline(private val context: Context) {
 
             val outWidth = encoderPlan.outCodedWidth
             val outHeight = encoderPlan.outCodedHeight
-            val outDisplayWidth = encoderPlan.outDisplayWidth
-            val outDisplayHeight = encoderPlan.outDisplayHeight
-            val notices = listOfNotNull(encoderPlan.hevcFallbackNotice, encoderPlan.downscaleNotice)
-            val combinedNotice = if (notices.isNotEmpty()) notices.joinToString(" • ") else null
+            outDisplayWidth = encoderPlan.outDisplayWidth
+            outDisplayHeight = encoderPlan.outDisplayHeight
+            effectiveOutputFps = encoderPlan.outFps
+            outputCodecLabel = encoderPlan.effectiveCodec.shortLabel
+            val notices = listOfNotNull(
+                encoderPlan.hevcFallbackNotice,
+                encoderPlan.downscaleNotice,
+                encoderPlan.fpsNotice
+            )
+            combinedNotice = if (notices.isNotEmpty()) notices.joinToString(" • ") else null
             if (combinedNotice != null) {
                 onStatusNote?.invoke(combinedNotice)
             }
 
             // Initialize optional GFPGAN video face recovery session once for this video
             if (enableFaceRecovery && gfpganPaths != null && faceStrength > 0.001f) {
+                currentStage = "Face restore setup"
                 faceSession = FaceRecoveryPipeline().openVideoSession(
                     paramPath = gfpganPaths.first,
                     binPath = gfpganPaths.second,
@@ -322,8 +340,9 @@ class VideoPipeline(private val context: Context) {
             val backendTag = if (isVulkan) "Vulkan FP16" else "CPU Mode"
             onOutputInfo?.invoke("$inResTag → $outResTag • $backendTag")
 
+            currentStage = "Encode setup"
             // Configure Hardware Video Encoder (never set KEY_ROTATION here; MediaMuxer.setOrientationHint handles rotation)
-            val outUseBt709 = outHeight >= 720
+            val outUseBt709 = max(outWidth, outHeight) >= 1280 || min(outWidth, outHeight) >= 720
             val encoderFormat = MediaFormat.createVideoFormat(
                 encoderPlan.effectiveCodec.mimeType,
                 outWidth,
@@ -372,9 +391,14 @@ class VideoPipeline(private val context: Context) {
 
             // Inspect encoder's resolved input format for ByteBuffer fallback
             val encInputFmt = try { encoder.inputFormat } catch (_: Exception) { null }
-            val encColorFormat = encInputFmt?.let {
+            val rawEncColorFormat = encInputFmt?.let {
                 readIntSafe(it, MediaFormat.KEY_COLOR_FORMAT, encoderPlan.colorFormat)
             } ?: encoderPlan.colorFormat
+            val encColorFormat = if (rawEncColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                encoderPlan.byteBufferColorFormat
+            } else {
+                rawEncColorFormat
+            }
             val encStride = encInputFmt?.let {
                 readIntSafe(it, MediaFormat.KEY_STRIDE, outWidth)
             }?.coerceAtLeast(outWidth) ?: outWidth
@@ -382,8 +406,10 @@ class VideoPipeline(private val context: Context) {
                 readIntSafe(it, MediaFormat.KEY_SLICE_HEIGHT, outHeight)
             }?.coerceAtLeast(outHeight) ?: outHeight
 
+            currentStage = "Decode setup"
             // Configure Hardware Decoder
-            val inMime = videoFormat.getString(MediaFormat.KEY_MIME)!!
+            val inMime = videoFormat.getString(MediaFormat.KEY_MIME)
+                ?: throw IllegalStateException("Video track missing MIME type")
             videoFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             decoder = MediaCodec.createDecoderByType(inMime)
             decoder.configure(videoFormat, null, null, 0)
@@ -410,6 +436,7 @@ class VideoPipeline(private val context: Context) {
                 decColorRange = readIntSafe(fmt, MediaFormat.KEY_COLOR_RANGE, decColorRange)
             }
 
+            currentStage = "Muxer setup"
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             if (rotationDegrees != 0) {
                 muxer.setOrientationHint(rotationDegrees)
@@ -440,9 +467,9 @@ class VideoPipeline(private val context: Context) {
             val encInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var decoderDone = false
+            var eosQueuedToEncoder = false
             var encoderDone = false
-            var outFrameCount = 0
-            var sceneCutsSkipped = 0
+            var emptyEosDrainCycles = 0
             var hasPrevFrame = false
             var prevPtsUs = 0L
             var emittedThumbnail = false
@@ -485,6 +512,7 @@ class VideoPipeline(private val context: Context) {
             }
 
             fun drainEncoder() {
+                currentStage = "Encode"
                 while (true) {
                     val encOutIdx = encoder.dequeueOutputBuffer(encInfo, TIMEOUT_US)
                     if (encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -497,8 +525,8 @@ class VideoPipeline(private val context: Context) {
                             muxerStarted = true
                         }
                     } else if (encOutIdx >= 0) {
-                        val encodedData = encoder.getOutputBuffer(encOutIdx)!!
-                        if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && encInfo.size > 0 && muxerStarted) {
+                        val encodedData = encoder.getOutputBuffer(encOutIdx)
+                        if (encodedData != null && (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && encInfo.size > 0 && muxerStarted) {
                             encodedData.position(encInfo.offset)
                             encodedData.limit(encInfo.offset + encInfo.size)
                             muxer.writeSampleData(muxerVideoTrack, encodedData, encInfo)
@@ -514,16 +542,34 @@ class VideoPipeline(private val context: Context) {
                 }
             }
 
-            suspend fun processAndEncodeFrame(rgba: ByteArray, ptsUs: Long, forceFaceDetect: Boolean): Int {
+            suspend fun processAndEncodeFrame(rgba: ByteArray, ptsUs: Long, forceFaceDetect: Boolean): VideoPipelineResult? {
                 currentCoroutineContext().ensureActive()
                 if (cancelFlag.get()) {
-                    return 1
+                    return VideoPipelineResult(
+                        status = 1,
+                        outputFrames = outFrameCount,
+                        sceneCutsSkipped = sceneCutsSkipped,
+                        outputWidth = outDisplayWidth,
+                        outputHeight = outDisplayHeight,
+                        outputFps = effectiveOutputFps,
+                        outputCodecLabel = outputCodecLabel,
+                        statusNote = combinedNotice
+                    )
                 }
 
                 // Pause cleanly between frames if device thermal threshold reached
                 beforeFrameThermalCheck?.invoke(outFrameCount, max(outFrameCount + 1, totalOutFrames))
                 if (cancelFlag.get()) {
-                    return 1
+                    return VideoPipelineResult(
+                        status = 1,
+                        outputFrames = outFrameCount,
+                        sceneCutsSkipped = sceneCutsSkipped,
+                        outputWidth = outDisplayWidth,
+                        outputHeight = outDisplayHeight,
+                        outputFps = effectiveOutputFps,
+                        outputCodecLabel = outputCodecLabel,
+                        statusNote = combinedNotice
+                    )
                 }
 
                 val activeFaceSession = faceSession
@@ -532,6 +578,7 @@ class VideoPipeline(private val context: Context) {
                 val deferPolish = hasPolish && (activeFaceSession != null || needsResizeToEncoder)
                 val upscaleParams = if (deferPolish) TopazParams.NONE else effectiveParams
 
+                currentStage = "Upscale"
                 if (needUpscaler) {
                     val targetBuf = if (needsResizeToEncoder) upscaledRgba else outRgba
                     val frameDisplayIdx = outFrameCount + 1
@@ -558,8 +605,32 @@ class VideoPipeline(private val context: Context) {
                             stage
                         )
                     }
+                    if (res == NativeUpscaler.RESULT_CANCELLED) {
+                        return VideoPipelineResult(
+                            status = 1,
+                            outputFrames = outFrameCount,
+                            sceneCutsSkipped = sceneCutsSkipped,
+                            outputWidth = outDisplayWidth,
+                            outputHeight = outDisplayHeight,
+                            outputFps = effectiveOutputFps,
+                            outputCodecLabel = outputCodecLabel,
+                            statusNote = combinedNotice
+                        )
+                    }
                     if (res != NativeUpscaler.RESULT_SUCCESS) {
-                        return res
+                        val errMsg = "Upscale error: native AI upscaler failed (code $res) on frame ${outFrameCount + 1}."
+                        Log.e(TAG, errMsg)
+                        return VideoPipelineResult(
+                            status = -1,
+                            outputFrames = outFrameCount,
+                            sceneCutsSkipped = sceneCutsSkipped,
+                            outputWidth = outDisplayWidth,
+                            outputHeight = outDisplayHeight,
+                            outputFps = effectiveOutputFps,
+                            outputCodecLabel = outputCodecLabel,
+                            statusNote = combinedNotice,
+                            errorMessage = errMsg
+                        )
                     }
                     if (needsResizeToEncoder) {
                         resizeRgbaBilinear(upscaledRgba, upscaledW, upscaledH, outRgba, outWidth, outHeight)
@@ -576,10 +647,20 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (cancelFlag.get()) {
-                    return 1
+                    return VideoPipelineResult(
+                        status = 1,
+                        outputFrames = outFrameCount,
+                        sceneCutsSkipped = sceneCutsSkipped,
+                        outputWidth = outDisplayWidth,
+                        outputHeight = outDisplayHeight,
+                        outputFps = effectiveOutputFps,
+                        outputCodecLabel = outputCodecLabel,
+                        statusNote = combinedNotice
+                    )
                 }
 
                 if (activeFaceSession != null) {
+                    currentStage = "Face restore"
                     onProgress(
                         outFrameCount,
                         max(outFrameCount + 1, totalOutFrames),
@@ -597,6 +678,7 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (deferPolish && hasPolish) {
+                    currentStage = "Upscale"
                     onProgress(
                         outFrameCount,
                         max(outFrameCount + 1, totalOutFrames),
@@ -609,26 +691,48 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (cancelFlag.get()) {
-                    return 1
+                    return VideoPipelineResult(
+                        status = 1,
+                        outputFrames = outFrameCount,
+                        sceneCutsSkipped = sceneCutsSkipped,
+                        outputWidth = outDisplayWidth,
+                        outputHeight = outDisplayHeight,
+                        outputFps = effectiveOutputFps,
+                        outputCodecLabel = outputCodecLabel,
+                        statusNote = combinedNotice
+                    )
                 }
 
+                currentStage = "Encode"
                 var queued = false
                 for (attempt in 0 until MAX_ENCODER_DEQUEUE_RETRIES) {
-                    if (cancelFlag.get()) return 1
+                    if (cancelFlag.get()) {
+                        return VideoPipelineResult(
+                            status = 1,
+                            outputFrames = outFrameCount,
+                            sceneCutsSkipped = sceneCutsSkipped,
+                            outputWidth = outDisplayWidth,
+                            outputHeight = outDisplayHeight,
+                            outputFps = effectiveOutputFps,
+                            outputCodecLabel = outputCodecLabel,
+                            statusNote = combinedNotice
+                        )
+                    }
                     val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (encInIdx >= 0) {
-                        val bytesWritten = writeRgbaToEncoder(
+                        queueRgbaToEncoder(
                             encoder = encoder,
                             encInIdx = encInIdx,
                             rgba = outRgba,
                             width = outWidth,
                             height = outHeight,
+                            ptsUs = ptsUs,
+                            flags = 0,
                             encColorFormat = encColorFormat,
                             encStride = encStride,
                             encSliceHeight = encSliceHeight,
                             useBt709 = outUseBt709
                         )
-                        encoder.queueInputBuffer(encInIdx, 0, bytesWritten, ptsUs, 0)
                         queued = true
                         break
                     }
@@ -636,8 +740,7 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (!queued) {
-                    Log.e(TAG, "Timed out waiting for encoder input buffer")
-                    return -1
+                    throw IllegalStateException("Timed out waiting for hardware encoder input buffer on frame ${outFrameCount + 1}")
                 }
 
                 drainEncoder()
@@ -651,7 +754,7 @@ class VideoPipeline(private val context: Context) {
                     if (enableRife) "Interpolating & Encoding • Frame $outFrameCount / ${max(outFrameCount, totalOutFrames)}"
                     else "Encoding • Frame $outFrameCount / ${max(outFrameCount, totalOutFrames)}"
                 )
-                return 0
+                return null
             }
 
             while (!encoderDone) {
@@ -665,32 +768,38 @@ class VideoPipeline(private val context: Context) {
                         sceneCutsSkipped = sceneCutsSkipped,
                         outputWidth = outDisplayWidth,
                         outputHeight = outDisplayHeight,
-                        outputFps = outputFps,
-                        outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
+                        outputFps = effectiveOutputFps,
+                        outputCodecLabel = outputCodecLabel,
                         statusNote = combinedNotice
                     )
                 }
 
                 // 1. Feed compressed video packets to decoder
                 if (!inputDone) {
+                    currentStage = "Decode"
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
-                        val buf = decoder.getInputBuffer(inIdx)!!
-                        val sampleSize = videoExtractor.readSampleData(buf, 0)
-                        val pts = if (sampleSize >= 0) videoExtractor.sampleTime else 0L
-                        val reachedTrimLimit = maxDurationUs != null && sampleSize >= 0 && pts >= maxDurationUs
-                        if (sampleSize < 0 || reachedTrimLimit) {
-                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
+                        val buf = decoder.getInputBuffer(inIdx)
+                        if (buf == null) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, 0)
                         } else {
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                            videoExtractor.advance()
+                            val sampleSize = videoExtractor.readSampleData(buf, 0)
+                            val pts = if (sampleSize >= 0) videoExtractor.sampleTime else 0L
+                            val reachedTrimLimit = maxDurationUs != null && sampleSize >= 0 && pts >= maxDurationUs
+                            if (sampleSize < 0 || reachedTrimLimit) {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                videoExtractor.advance()
+                            }
                         }
                     }
                 }
 
                 // 2. Drain decoded frame -> optional RIFE interpolation -> optional Real-ESRGAN + GFPGAN + CAS -> encoder
                 if (!decoderDone) {
+                    currentStage = "Decode"
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         updateDecoderFormat(decoder.outputFormat)
@@ -701,41 +810,55 @@ class VideoPipeline(private val context: Context) {
                                 MediaFormat.COLOR_STANDARD_BT709 -> true
                                 MediaFormat.COLOR_STANDARD_BT601_NTSC,
                                 MediaFormat.COLOR_STANDARD_BT601_PAL -> false
-                                else -> inHeight >= 720
+                                else -> max(inWidth, inHeight) >= 1280 || inHeight >= 720
                             }
                             val decFullRange = decColorRange == MediaFormat.COLOR_RANGE_FULL
 
-                            val image = decoder.getOutputImage(outIdx)
-                            if (image != null) {
-                                yuv420ImageToRgba(
-                                    image = image,
-                                    outRgba = currRgba,
-                                    width = inWidth,
-                                    height = inHeight,
-                                    useBt709 = decUseBt709,
-                                    fullRange = decFullRange
-                                )
-                                image.close()
-                            } else {
-                                val buf = decoder.getOutputBuffer(outIdx)
-                                if (buf != null) {
-                                    yuv420BufferToRgba(
-                                        buf = buf,
-                                        offset = decInfo.offset,
+                            var image: Image? = null
+                            var decodeCopyOk = false
+                            try {
+                                image = try {
+                                    decoder.getOutputImage(outIdx)
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (image != null) {
+                                    yuv420ImageToRgba(
+                                        image = image,
                                         outRgba = currRgba,
                                         width = inWidth,
                                         height = inHeight,
-                                        stride = decStride,
-                                        sliceHeight = decSliceHeight,
-                                        cropLeft = decCropLeft,
-                                        cropTop = decCropTop,
-                                        colorFormat = decColorFormat,
                                         useBt709 = decUseBt709,
                                         fullRange = decFullRange
                                     )
+                                } else {
+                                    val buf = decoder.getOutputBuffer(outIdx)
+                                    if (buf != null) {
+                                        yuv420BufferToRgba(
+                                            buf = buf,
+                                            offset = decInfo.offset,
+                                            outRgba = currRgba,
+                                            width = inWidth,
+                                            height = inHeight,
+                                            stride = decStride,
+                                            sliceHeight = decSliceHeight,
+                                            cropLeft = decCropLeft,
+                                            cropTop = decCropTop,
+                                            colorFormat = decColorFormat,
+                                            useBt709 = decUseBt709,
+                                            fullRange = decFullRange
+                                        )
+                                    }
+                                }
+                                decodeCopyOk = true
+                            } finally {
+                                runCatching { image?.close() }
+                                if (decodeCopyOk) {
+                                    decoder.releaseOutputBuffer(outIdx, false)
+                                } else {
+                                    runCatching { decoder.releaseOutputBuffer(outIdx, false) }
                                 }
                             }
-                            decoder.releaseOutputBuffer(outIdx, false)
 
                             val currPtsUs = decInfo.presentationTimeUs
                             val beyondTrim = maxDurationUs != null && currPtsUs >= maxDurationUs && outFrameCount > 0
@@ -745,32 +868,12 @@ class VideoPipeline(private val context: Context) {
                             if (beyondTrim) {
                                 // Skip decoded tail frames past trim boundary
                             } else if (!enableRife || rife == null) {
-                                val status = processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = (outFrameCount == 0))
-                                if (status != 0) {
-                                    return VideoPipelineResult(
-                                        status = status,
-                                        outputFrames = outFrameCount,
-                                        sceneCutsSkipped = sceneCutsSkipped,
-                                        outputWidth = outDisplayWidth,
-                                        outputHeight = outDisplayHeight,
-                                        outputFps = outputFps,
-                                        outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
-                                        statusNote = combinedNotice
-                                    )
+                                processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = (outFrameCount == 0))?.let {
+                                    return it
                                 }
                             } else if (!hasPrevFrame) {
-                                val status = processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = true)
-                                if (status != 0) {
-                                    return VideoPipelineResult(
-                                        status = status,
-                                        outputFrames = outFrameCount,
-                                        sceneCutsSkipped = sceneCutsSkipped,
-                                        outputWidth = outDisplayWidth,
-                                        outputHeight = outDisplayHeight,
-                                        outputFps = outputFps,
-                                        outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
-                                        statusNote = combinedNotice
-                                    )
+                                processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = true)?.let {
+                                    return it
                                 }
                                 val tmp = prevRgba
                                 prevRgba = currRgba
@@ -778,6 +881,7 @@ class VideoPipeline(private val context: Context) {
                                 prevPtsUs = currPtsUs
                                 hasPrevFrame = true
                             } else {
+                                currentStage = "Interpolate"
                                 val rifeRes = rife.nativeInterpolateRgba(
                                     prevRgba,
                                     currRgba,
@@ -795,21 +899,24 @@ class VideoPipeline(private val context: Context) {
                                             sceneCutsSkipped = sceneCutsSkipped,
                                             outputWidth = outDisplayWidth,
                                             outputHeight = outDisplayHeight,
-                                            outputFps = outputFps,
-                                            outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
+                                            outputFps = effectiveOutputFps,
+                                            outputCodecLabel = outputCodecLabel,
                                             statusNote = combinedNotice
                                         )
                                     }
                                     NativeRife.RESULT_ERROR -> {
+                                        val errMsg = "Interpolate error: RIFE frame interpolation failed on frame ${outFrameCount + 1}."
+                                        Log.e(TAG, errMsg)
                                         return VideoPipelineResult(
                                             status = -1,
                                             outputFrames = outFrameCount,
                                             sceneCutsSkipped = sceneCutsSkipped,
                                             outputWidth = outDisplayWidth,
                                             outputHeight = outDisplayHeight,
-                                            outputFps = outputFps,
-                                            outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
-                                            errorMessage = "RIFE frame interpolation failed."
+                                            outputFps = effectiveOutputFps,
+                                            outputCodecLabel = outputCodecLabel,
+                                            statusNote = combinedNotice,
+                                            errorMessage = errMsg
                                         )
                                     }
                                     NativeRife.RESULT_SCENE_CUT -> {
@@ -824,32 +931,12 @@ class VideoPipeline(private val context: Context) {
                                     prevPtsUs
                                 }
 
-                                val midStatus = processAndEncodeFrame(midRgba, midPtsUs, forceFaceDetect = false)
-                                if (midStatus != 0) {
-                                    return VideoPipelineResult(
-                                        status = midStatus,
-                                        outputFrames = outFrameCount,
-                                        sceneCutsSkipped = sceneCutsSkipped,
-                                        outputWidth = outDisplayWidth,
-                                        outputHeight = outDisplayHeight,
-                                        outputFps = outputFps,
-                                        outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
-                                        statusNote = combinedNotice
-                                    )
+                                processAndEncodeFrame(midRgba, midPtsUs, forceFaceDetect = false)?.let {
+                                    return it
                                 }
 
-                                val currStatus = processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = wasSceneCut)
-                                if (currStatus != 0) {
-                                    return VideoPipelineResult(
-                                        status = currStatus,
-                                        outputFrames = outFrameCount,
-                                        sceneCutsSkipped = sceneCutsSkipped,
-                                        outputWidth = outDisplayWidth,
-                                        outputHeight = outDisplayHeight,
-                                        outputFps = outputFps,
-                                        outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
-                                        statusNote = combinedNotice
-                                    )
+                                processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = wasSceneCut)?.let {
+                                    return it
                                 }
 
                                 val tmp = prevRgba
@@ -863,6 +950,7 @@ class VideoPipeline(private val context: Context) {
 
                         if (isEos) {
                             decoderDone = true
+                            currentStage = "Encode"
                             for (attempt in 0 until MAX_ENCODER_DEQUEUE_RETRIES) {
                                 val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                                 if (encInIdx >= 0) {
@@ -873,20 +961,41 @@ class VideoPipeline(private val context: Context) {
                                         0L,
                                         MediaCodec.BUFFER_FLAG_END_OF_STREAM
                                     )
+                                    eosQueuedToEncoder = true
                                     break
                                 }
                                 drainEncoder()
                             }
                         }
                     }
+                } else if (!eosQueuedToEncoder) {
+                    currentStage = "Encode"
+                    val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (encInIdx >= 0) {
+                        encoder.queueInputBuffer(
+                            encInIdx,
+                            0,
+                            0,
+                            0L,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                        eosQueuedToEncoder = true
+                    }
                 }
 
                 // 3. Drain encoder -> MediaMuxer
                 drainEncoder()
+                if (decoderDone && !encoderDone) {
+                    emptyEosDrainCycles++
+                    if (emptyEosDrainCycles > 1000) {
+                        throw IllegalStateException("Timed out waiting for hardware encoder EOS after $outFrameCount frames")
+                    }
+                }
             }
 
             // 4. Passthrough original audio track verbatim (no re-encoding, trimmed if maxDurationUs set)
             if (muxerStarted && audioExtractor != null && muxerAudioTrack != -1 && !cancelFlag.get()) {
+                currentStage = "Muxer audio"
                 val audioBuf = ByteBuffer.allocate(512 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
                 while (!cancelFlag.get()) {
@@ -912,15 +1021,27 @@ class VideoPipeline(private val context: Context) {
                 sceneCutsSkipped = sceneCutsSkipped,
                 outputWidth = outDisplayWidth,
                 outputHeight = outDisplayHeight,
-                outputFps = outputFps,
-                outputCodecLabel = encoderPlan.effectiveCodec.shortLabel,
+                outputFps = effectiveOutputFps,
+                outputCodecLabel = outputCodecLabel,
                 statusNote = combinedNotice
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Video enhancement failed", e)
-            return VideoPipelineResult(-1, errorMessage = e.message ?: "Video enhancement failed.")
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            val diagnosticMessage = "$currentStage error: $detail"
+            Log.e(TAG, "Video enhancement failed at stage [$currentStage] (frame=$outFrameCount): $detail", e)
+            return VideoPipelineResult(
+                status = -1,
+                outputFrames = outFrameCount,
+                sceneCutsSkipped = sceneCutsSkipped,
+                outputWidth = outDisplayWidth,
+                outputHeight = outDisplayHeight,
+                outputFps = effectiveOutputFps,
+                outputCodecLabel = outputCodecLabel,
+                statusNote = combinedNotice,
+                errorMessage = diagnosticMessage
+            )
         } finally {
             try { faceSession?.close() } catch (_: Exception) {}
             try { decoder?.stop() } catch (_: Exception) {}
@@ -1023,6 +1144,7 @@ class VideoPipeline(private val context: Context) {
         fullRange: Boolean
     ) {
         val planes = image.planes
+        if (planes.size < 3) return
         val yBuf = planes[0].buffer
         val uBuf = planes[1].buffer
         val vBuf = planes[2].buffer
@@ -1043,6 +1165,7 @@ class VideoPipeline(private val context: Context) {
         val yLimit = yBuf.limit()
         val uLimit = uBuf.limit()
         val vLimit = vBuf.limit()
+        if (yLimit <= 0 || uLimit <= 0 || vLimit <= 0) return
 
         for (y in 0 until copyH) {
             val srcY = cropTop + y
@@ -1183,37 +1306,44 @@ class VideoPipeline(private val context: Context) {
         outRgba[outIdx + 3] = 0xFF.toByte()
     }
 
-    private fun writeRgbaToEncoder(
+    private fun queueRgbaToEncoder(
         encoder: MediaCodec,
         encInIdx: Int,
         rgba: ByteArray,
         width: Int,
         height: Int,
+        ptsUs: Long,
+        flags: Int,
         encColorFormat: Int,
         encStride: Int,
         encSliceHeight: Int,
         useBt709: Boolean
-    ): Int {
-        val inputImage = try {
+    ) {
+        val inImage = try {
             encoder.getInputImage(encInIdx)
         } catch (_: Exception) {
             null
         }
-        val inputBuf = encoder.getInputBuffer(encInIdx)
 
-        if (inputImage != null) {
+        if (inImage != null) {
+            var queued = false
             try {
-                writeRgbaToYuvImage(rgba, inputImage, width, height, useBt709)
-            } finally {
-                inputImage.close()
+                val bufferSize = writeRgbaToYuvImage(rgba, inImage, width, height, useBt709)
+                // Never read or close inImage after queueInputBuffer; MediaCodec closes/invalidates it.
+                encoder.queueInputBuffer(encInIdx, 0, bufferSize, ptsUs, flags)
+                queued = true
+            } catch (t: Throwable) {
+                if (!queued) {
+                    runCatching { inImage.close() }
+                }
+                throw t
             }
-            return inputBuf?.remaining() ?: (width * height * 3 / 2)
+            return
         }
 
-        if (inputBuf == null) {
-            return 0
-        }
-        return writeRgbaToYuvBuffer(
+        val inputBuf = encoder.getInputBuffer(encInIdx)
+            ?: throw IllegalStateException("Encoder returned neither Image nor ByteBuffer for input index $encInIdx")
+        val bytesWritten = writeRgbaToYuvBuffer(
             rgba = rgba,
             dstBuf = inputBuf,
             width = width,
@@ -1223,6 +1353,7 @@ class VideoPipeline(private val context: Context) {
             sliceHeight = encSliceHeight,
             useBt709 = useBt709
         )
+        encoder.queueInputBuffer(encInIdx, 0, bytesWritten, ptsUs, flags)
     }
 
     private fun writeRgbaToYuvImage(
@@ -1231,8 +1362,11 @@ class VideoPipeline(private val context: Context) {
         width: Int,
         height: Int,
         useBt709: Boolean
-    ) {
+    ): Int {
         val planes = image.planes
+        if (planes.size < 3) {
+            throw IllegalStateException("Encoder input Image has ${planes.size} planes; expected 3")
+        }
         val yBuf = planes[0].buffer
         val uBuf = planes[1].buffer
         val vBuf = planes[2].buffer
@@ -1289,6 +1423,16 @@ class VideoPipeline(private val context: Context) {
                     if (vPos < vLimit) vBuf.put(vPos, vVal.toByte())
                 }
             }
+        }
+
+        return if (yLimit > yRowStride * height + yRowStride) {
+            yLimit
+        } else if (uPixStride == 1 && vPixStride == 1) {
+            yLimit + uLimit + vLimit
+        } else {
+            val uvSpan = max(uLimit, vLimit)
+            val alignedUvSpan = if ((uvSpan and 1) == 1) uvSpan + 1 else uvSpan
+            yLimit + alignedUvSpan
         }
     }
 
