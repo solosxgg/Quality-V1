@@ -117,39 +117,47 @@ fun TopazPresetControlsCard(
 
         // Direct Speed-Tagged AI Model Selector
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            FilterChip(
+                selected = activeModelAssetPath == ModelAssets.MODEL_GENERAL_V3,
+                onClick = { onSelectModel(ModelAssets.MODEL_GENERAL_V3) },
+                label = {
+                    Text(
+                        text = "Fast Photo 4K",
+                        maxLines = 1
+                    )
+                }
+            )
             FilterChip(
                 selected = activeModelAssetPath == ModelAssets.MODEL_ANIME_V3,
                 onClick = { onSelectModel(ModelAssets.MODEL_ANIME_V3) },
                 label = {
                     Text(
-                        text = "Fast 4K (Recommended)",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Fast Anime/Edit",
+                        maxLines = 1
                     )
-                },
-                modifier = Modifier.weight(1f)
+                }
             )
             FilterChip(
                 selected = activeModelAssetPath == ModelAssets.MODEL_X4PLUS,
                 onClick = { onSelectModel(ModelAssets.MODEL_X4PLUS) },
                 label = {
                     Text(
-                        text = "Ultra HQ Detail (Slower)",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Ultra HQ (Slow — 2–5 min)",
+                        maxLines = 1
                     )
-                },
-                modifier = Modifier.weight(1f)
+                }
             )
         }
 
         if (ModelAssets.isHeavyModel(activeModelAssetPath)) {
             Spacer(modifier = Modifier.height(6.dp))
             StudioPillBadge(
-                text = "Heavy model — slower on mobile",
+                text = "Heavy 64MB model — expect 2–5 min on mobile",
                 accentColor = TopazColors.AmberWarn
             )
         }
@@ -809,7 +817,7 @@ fun VideoFramePreviewDialog(
                                 previewState.afterBitmap.width,
                                 previewState.afterBitmap.height,
                                 previewState.elapsedMs / 1000f,
-                                if (previewState.isVulkan) "Vulkan GPU" else "CPU",
+                                if (previewState.isVulkan) "Vulkan GPU" else "CPU Mode",
                                 faceNote
                             ),
                             style = MaterialTheme.typography.bodySmall,

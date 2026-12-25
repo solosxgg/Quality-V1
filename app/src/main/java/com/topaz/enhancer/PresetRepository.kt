@@ -13,7 +13,7 @@ class PresetRepository(context: Context) {
         private const val KEY_PHOTO_SETTINGS = "photo_studio_settings_json"
         private const val KEY_VIDEO_SETTINGS = "video_studio_settings_json"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
-        private const val CURRENT_SCHEMA_VERSION = 2
+        private const val CURRENT_SCHEMA_VERSION = 3
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -207,7 +207,7 @@ class PresetRepository(context: Context) {
         val id = if (preserveId && rawId.isNotEmpty()) rawId else UUID.randomUUID().toString().substring(0, 8)
 
         val scale = obj.optInt("scale", 4).let { if (it == 1 || it == 2 || it == 4) it else 4 }
-        val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", ModelAssets.MODEL_ANIME_V3))
+        val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", ModelAssets.MODEL_GENERAL_V3))
         val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: TopazParams()
         val codec = runCatching {
             VideoCodecOption.valueOf(obj.optString("codec", VideoCodecOption.H264.name))
@@ -265,7 +265,8 @@ class PresetRepository(context: Context) {
     private fun sanitizeModelPath(path: String): String {
         return when (path) {
             ModelAssets.MODEL_X4PLUS -> ModelAssets.MODEL_X4PLUS
-            else -> ModelAssets.MODEL_ANIME_V3
+            ModelAssets.MODEL_ANIME_V3 -> ModelAssets.MODEL_ANIME_V3
+            else -> ModelAssets.MODEL_GENERAL_V3
         }
     }
 }

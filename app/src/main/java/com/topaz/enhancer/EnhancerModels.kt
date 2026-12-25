@@ -54,19 +54,22 @@ data class TopazParams(
 }
 
 object ModelAssets {
-    const val MODEL_X4PLUS = "models/realesrgan-x4plus"
+    const val MODEL_GENERAL_V3 = "models/realesr-general-x4v3"
     const val MODEL_ANIME_V3 = "models/realesr-animevideov3-x4"
+    const val MODEL_X4PLUS = "models/realesrgan-x4plus"
 
     fun displayNameFor(assetPath: String): String {
         return when (assetPath) {
-            MODEL_ANIME_V3 -> "Fast 4K (Recommended)"
-            else -> "Ultra HQ Detail (Slower)"
+            MODEL_GENERAL_V3 -> "Fast Photo 4K (Recommended)"
+            MODEL_ANIME_V3 -> "Fast Anime / Edit 4K"
+            else -> "Ultra HQ (Slow — 2–5 min)"
         }
     }
 
     fun shortNameFor(assetPath: String): String {
         return when (assetPath) {
-            MODEL_ANIME_V3 -> "Fast 4K"
+            MODEL_GENERAL_V3 -> "Fast Photo"
+            MODEL_ANIME_V3 -> "Anime v3"
             else -> "Ultra HQ"
         }
     }
@@ -131,8 +134,8 @@ enum class EnhancementPreset(
     AUTOPILOT(
         displayName = "Autopilot",
         subtitle = "Auto",
-        description = "Inspects resolution, noise, sharpness & faces to auto-configure settings",
-        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
+        description = "Inspects resolution, noise, sharpness & face size using Fast GPU engine",
+        modelAssetPath = ModelAssets.MODEL_GENERAL_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
             sharpen = 0.65f,
@@ -145,9 +148,9 @@ enum class EnhancementPreset(
     ),
     THEIA(
         displayName = "Theia",
-        subtitle = "Fast 4K",
-        description = "Fast 4K GPU Engine • ~15x faster mobile render with clean sharpening",
-        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
+        subtitle = "Fast Photo 4K",
+        description = "Fast Photo 4K GPU Engine • Compact Real-ESRGAN General v3 with clean sharpening",
+        modelAssetPath = ModelAssets.MODEL_GENERAL_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
             sharpen = 0.60f,
@@ -161,7 +164,7 @@ enum class EnhancementPreset(
     GAIA(
         displayName = "Gaia",
         subtitle = "Edit / Anime 4K",
-        description = "Fast 4K Engine • Crisp edges, strong anti-halo & clean shading",
+        description = "Fast Anime/Edit 4K Engine • Crisp edges, strong anti-halo & clean shading",
         modelAssetPath = ModelAssets.MODEL_ANIME_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
@@ -175,9 +178,9 @@ enum class EnhancementPreset(
     ),
     PROTEUS(
         displayName = "Proteus",
-        subtitle = "Ultra HQ",
-        description = "Ultra HQ Detail (x4plus) • Heavy desktop-grade detail for small/blurry photos",
-        modelAssetPath = ModelAssets.MODEL_X4PLUS,
+        subtitle = "Crisp Detail",
+        description = "Fast Photo GPU + High Detail • Strong clarity & de-noise tuning for soft photos",
+        modelAssetPath = ModelAssets.MODEL_GENERAL_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
             sharpen = 0.65f,
@@ -191,8 +194,8 @@ enum class EnhancementPreset(
     IRIS(
         displayName = "Iris",
         subtitle = "Portrait & Face",
-        description = "Ultra HQ + GFPGAN • Gentle sharpening & skin-safe portrait restoration",
-        modelAssetPath = ModelAssets.MODEL_X4PLUS,
+        description = "Fast Portrait + GFPGAN • Gentle sharpening & skin-safe portrait restoration",
+        modelAssetPath = ModelAssets.MODEL_GENERAL_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
             sharpen = 0.45f,
@@ -225,7 +228,7 @@ data class CustomPreset(
 
 data class PhotoStudioSettings(
     val preset: EnhancementPreset = EnhancementPreset.THEIA,
-    val modelAssetPath: String = ModelAssets.MODEL_ANIME_V3,
+    val modelAssetPath: String = ModelAssets.MODEL_GENERAL_V3,
     val scale: Int = 4,
     val topazParams: TopazParams = EnhancementPreset.THEIA.defaultParams,
     val maxOutputResolution: PhotoResolutionCap = PhotoResolutionCap.CAP_4K,
@@ -236,7 +239,7 @@ data class PhotoStudioSettings(
 
 data class VideoStudioSettings(
     val preset: EnhancementPreset = EnhancementPreset.THEIA,
-    val modelAssetPath: String = ModelAssets.MODEL_ANIME_V3,
+    val modelAssetPath: String = ModelAssets.MODEL_GENERAL_V3,
     val scale: Int = 2,
     val topazParams: TopazParams = EnhancementPreset.THEIA.defaultParams,
     val enableFaceRecovery: Boolean = false,

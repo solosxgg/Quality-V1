@@ -319,7 +319,7 @@ class VideoPipeline(private val context: Context) {
 
             val inResTag = formatCompactRes(metadata.width.coerceAtLeast(inWidth), metadata.height.coerceAtLeast(inHeight))
             val outResTag = formatCompactRes(outDisplayWidth, outDisplayHeight)
-            val backendTag = if (isVulkan) "Vulkan FP16" else "CPU"
+            val backendTag = if (isVulkan) "Vulkan FP16" else "CPU Mode"
             onOutputInfo?.invoke("$inResTag → $outResTag • $backendTag")
 
             // Configure Hardware Video Encoder (never set KEY_ROTATION here; MediaMuxer.setOrientationHint handles rotation)

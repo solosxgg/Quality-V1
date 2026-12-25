@@ -13,6 +13,7 @@
 #include "gpu.h"
 #include "layer.h"
 #include "pipeline.h"
+#include "vulkan_utils.h"
 
 #define TAG "TopazRIFE"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -398,6 +399,13 @@ bool RifeInterpolator::loadModelWithOptions(
     net_.opt.use_fp16_storage = true;
     net_.opt.use_fp16_arithmetic = true;
     net_.opt.num_threads = threads;
+    if (enableVulkan) {
+        net_.set_vulkan_device(0);
+        if (!net_.opt.use_vulkan_compute || ncnn::get_gpu_count() <= 0 || net_.vulkan_device() == nullptr) {
+            net_.clear();
+            return false;
+        }
+    }
 
     net_.register_custom_layer("rife.Warp", RifeWarpLayerCreator, RifeWarpLayerDestroyer);
 
@@ -438,13 +446,13 @@ bool RifeInterpolator::init(
     }
 
     padMultiple_ = std::max(1, padMultiple);
-    const int gpuCount = ncnn::get_gpu_count();
+    const int gpuCount = ensureVulkanGpuInstance();
     const bool hasGpu = (gpuCount > 0);
 
     if (hasGpu && loadModelWithOptions(assetManager, modelBasePath, true)) {
-        useVulkan_ = true;
+        useVulkan_ = net_.opt.use_vulkan_compute && (ncnn::get_gpu_count() > 0) && (net_.vulkan_device() != nullptr);
         initialized_ = true;
-        LOGI("RIFE model loaded with Vulkan GPU: %s (pad=%d)", modelBasePath.c_str(), padMultiple_);
+        LOGI("RIFE model loaded with Vulkan GPU=%s: %s (pad=%d)", useVulkan_ ? "YES" : "NO", modelBasePath.c_str(), padMultiple_);
         return true;
     }
 
@@ -461,6 +469,14 @@ bool RifeInterpolator::init(
 
     LOGE("Failed to load RIFE model: %s", modelBasePath.c_str());
     return false;
+}
+
+bool RifeInterpolator::isUsingVulkan() const {
+    return initialized_ &&
+           useVulkan_ &&
+           net_.opt.use_vulkan_compute &&
+           (ncnn::get_gpu_count() > 0) &&
+           (net_.vulkan_device() != nullptr);
 }
 
 void RifeInterpolator::release() {

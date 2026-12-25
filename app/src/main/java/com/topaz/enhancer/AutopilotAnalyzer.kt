@@ -34,6 +34,7 @@ object AutopilotAnalyzer {
 
     private const val STATS_MAX_EDGE = 280
     private const val FACE_MAX_EDGE = 640
+    private const val LOW_RES_FACE_WIDTH_PX = 160f
 
     suspend fun analyzeVideo(
         context: Context,
@@ -98,7 +99,9 @@ object AutopilotAnalyzer {
             if (statsBitmap !== bitmap) statsBitmap.recycle()
         }
 
-        val faceCount = detectFaceCountFast(bitmap)
+        val faceWidthsOrig = detectFaceWidthsOrigFast(bitmap, origWidth)
+        val faceCount = faceWidthsOrig.size
+        val hasLowResFace = faceWidthsOrig.any { it < LOW_RES_FACE_WIDTH_PX }
 
         val shortEdge = min(origWidth, origHeight)
         val longEdge = max(origWidth, origHeight)
@@ -115,6 +118,13 @@ object AutopilotAnalyzer {
             isVerySharpFlat -> EnhancementPreset.GAIA
             isVideo && isHdOrHigher -> EnhancementPreset.THEIA
             else -> EnhancementPreset.PROTEUS
+        }
+
+        // Autopilot ALWAYS uses a Fast Compact GPU model (~2.4 MB), never slow 64 MB x4plus
+        val fastModelPath = if (targetMode == EnhancementPreset.GAIA) {
+            ModelAssets.MODEL_ANIME_V3
+        } else {
+            ModelAssets.MODEL_GENERAL_V3
         }
 
         val recScale = when {
@@ -146,7 +156,8 @@ object AutopilotAnalyzer {
             originalMix = if (isLowRes) (base.originalMix - 0.05f).coerceAtLeast(0.05f) else base.originalMix
         )
 
-        val enableFaces = faceCount > 0
+        // Only auto-enable GFPGAN when a detected face is actually small/low-res (< 160px wide)
+        val enableFaces = hasLowResFace
         val faceStrength = if (enableFaces) {
             if (isLowRes) 0.80f else 0.72f
         } else {
@@ -160,19 +171,25 @@ object AutopilotAnalyzer {
             isHdOrHigher -> findings += "HD"
         }
         if (isNoisy) findings += "Noisy" else if (isSoft) findings += "Soft"
-        if (faceCount > 0) findings += if (faceCount == 1) "Face detected" else "$faceCount faces detected"
+        if (faceCount > 0) {
+            findings += if (hasLowResFace) {
+                if (faceCount == 1) "Low-res face" else "$faceCount faces (GFPGAN)"
+            } else {
+                "HD Portrait"
+            }
+        }
         if (findings.isEmpty()) findings += "Clean detail"
 
         val modeLabel = when (targetMode) {
-            EnhancementPreset.IRIS -> "Iris Portrait"
+            EnhancementPreset.IRIS -> "Iris Fast"
             EnhancementPreset.GAIA -> "Gaia Anime/Edit"
             EnhancementPreset.THEIA -> "Theia Fast 4K"
-            else -> "Proteus Detail"
+            else -> "Proteus Fast"
         }
 
         return AutopilotRecommendation(
             recommendedMode = targetMode,
-            modelAssetPath = targetMode.modelAssetPath,
+            modelAssetPath = fastModelPath,
             recommendedScale = recScale,
             params = tunedParams,
             enableFaceRecovery = enableFaces,
@@ -239,19 +256,24 @@ object AutopilotAnalyzer {
         return ImageMetrics(laplacianMean = lapMean, noiseLevel = noise, flatFraction = flatFrac)
     }
 
-    private suspend fun detectFaceCountFast(sourceBitmap: Bitmap): Int {
+    private suspend fun detectFaceWidthsOrigFast(sourceBitmap: Bitmap, origWidth: Int): List<Float> {
         val detBitmap = downsampleForAnalysis(sourceBitmap, FACE_MAX_EDGE)
+        val scaleToOrig = if (detBitmap.width > 0) {
+            origWidth.coerceAtLeast(1).toFloat() / detBitmap.width.toFloat()
+        } else {
+            1f
+        }
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setMinFaceSize(0.08f)
+            .setMinFaceSize(0.05f)
             .build()
         val detector = FaceDetection.getClient(options)
         return try {
             val inputImage = InputImage.fromBitmap(detBitmap, 0)
             val faces: List<Face> = detector.process(inputImage).awaitTaskFast()
-            faces.size
+            faces.map { it.boundingBox.width() * scaleToOrig }
         } catch (_: Exception) {
-            0
+            emptyList()
         } finally {
             detector.close()
             if (detBitmap !== sourceBitmap) {

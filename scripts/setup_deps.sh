@@ -41,6 +41,19 @@ unzip -j -o "$REALESRGAN_ZIP" \
     "models/realesrgan-x4plus.param" "models/realesrgan-x4plus.bin" \
     -d "$MODELS_DIR"
 
+echo "=== 2b. Downloading compact fast photo model (realesr-general-x4v3) ==="
+GENERAL_V3_PARAM_URL="https://huggingface.co/tumuyan2/realsr-models/resolve/main/models-RealeSR-general-v3/x4.param"
+GENERAL_V3_BIN_URL="https://huggingface.co/tumuyan2/realsr-models/resolve/main/models-RealeSR-general-v3/x4.bin"
+curl -fSL "$GENERAL_V3_PARAM_URL" -o "$MODELS_DIR/realesr-general-x4v3.param"
+curl -fSL "$GENERAL_V3_BIN_URL" -o "$MODELS_DIR/realesr-general-x4v3.bin"
+if [[ -s "$MODELS_DIR/realesr-general-x4v3.param" ]] && [[ -n "$(tail -c1 "$MODELS_DIR/realesr-general-x4v3.param")" ]]; then
+    printf '\n' >> "$MODELS_DIR/realesr-general-x4v3.param"
+fi
+if [[ ! -s "$MODELS_DIR/realesr-general-x4v3.param" || ! -s "$MODELS_DIR/realesr-general-x4v3.bin" ]]; then
+    echo "Error: realesr-general-x4v3 model download failed or produced empty file."
+    exit 1
+fi
+
 echo "=== 3. Fetching latest RIFE NCNN model (rife-v4.6) ==="
 RIFE_RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/nihui/rife-ncnn-vulkan/releases/latest")
 RIFE_URL=$(echo "$RIFE_RELEASE_JSON" | grep -oE '"browser_download_url":\s*"[^"]*rife-ncnn-vulkan-[^"]*-ubuntu\.zip"' | head -n 1 | cut -d'"' -f4)

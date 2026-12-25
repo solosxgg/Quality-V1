@@ -23,8 +23,8 @@ public:
     // Release NCNN net and Vulkan resources
     void release();
 
-    // Returns true if Vulkan GPU compute is active
-    bool isUsingVulkan() const { return useVulkan_; }
+    // Returns true ONLY if Vulkan GPU compute was verified active before loading and GPU is present
+    bool isUsingVulkan() const;
 
     // Returns adaptive tile size / pad tuned for the currently loaded model
     int recommendedTileSize() const;

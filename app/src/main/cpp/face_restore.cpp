@@ -7,6 +7,7 @@
 
 #include "cpu.h"
 #include "gpu.h"
+#include "vulkan_utils.h"
 
 #define TAG "TopazFaceRestore"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -17,6 +18,9 @@ namespace topaz {
 namespace {
 
 inline uint8_t floatToByte(float v) {
+    if (!std::isfinite(v)) {
+        return 127;
+    }
     const int iv = static_cast<int>(std::floor(v + 0.5f));
     return static_cast<uint8_t>(std::clamp(iv, 0, 255));
 }
@@ -101,8 +105,16 @@ bool FaceRestorer::loadModelWithOptions(
     net_.opt.use_vulkan_compute = enableVulkan;
     net_.opt.use_fp16_packed = true;
     net_.opt.use_fp16_storage = true;
-    net_.opt.use_fp16_arithmetic = true;
+    // Keep FP32 arithmetic for StyleGAN2/GFPGAN modulated conv + rsqrt stability on mobile GPUs
+    net_.opt.use_fp16_arithmetic = false;
     net_.opt.num_threads = threads;
+    if (enableVulkan) {
+        net_.set_vulkan_device(0);
+        if (!net_.opt.use_vulkan_compute || ncnn::get_gpu_count() <= 0 || net_.vulkan_device() == nullptr) {
+            net_.clear();
+            return false;
+        }
+    }
 
     const int retParam = net_.load_param(paramPath.c_str());
     if (retParam != 0) {
@@ -137,13 +149,13 @@ bool FaceRestorer::initFromFile(const std::string& paramPath, const std::string&
     paramPath_ = paramPath;
     binPath_ = binPath;
 
-    const int gpuCount = ncnn::get_gpu_count();
+    const int gpuCount = ensureVulkanGpuInstance();
     const bool hasGpu = (gpuCount > 0);
 
     if (hasGpu && loadModelWithOptions(paramPath_, binPath_, true)) {
-        useVulkan_ = true;
+        useVulkan_ = net_.opt.use_vulkan_compute && (ncnn::get_gpu_count() > 0) && (net_.vulkan_device() != nullptr);
         initialized_ = true;
-        LOGI("GFPGAN loaded with Vulkan FP16: %s", paramPath_.c_str());
+        LOGI("GFPGAN loaded with Vulkan=%s: %s", useVulkan_ ? "YES" : "NO", paramPath_.c_str());
         return true;
     }
 
@@ -160,6 +172,14 @@ bool FaceRestorer::initFromFile(const std::string& paramPath, const std::string&
 
     LOGE("Failed to load GFPGAN model from %s", paramPath_.c_str());
     return false;
+}
+
+bool FaceRestorer::isUsingVulkan() const {
+    return initialized_ &&
+           useVulkan_ &&
+           net_.opt.use_vulkan_compute &&
+           (ncnn::get_gpu_count() > 0) &&
+           (net_.vulkan_device() != nullptr);
 }
 
 void FaceRestorer::release() {
@@ -203,11 +223,17 @@ bool FaceRestorer::restoreFaceRgba(
         inMat.substract_mean_normalize(meanVals, normVals);
 
         ncnn::Extractor ex = net_.create_extractor();
+        ex.set_light_mode(true);
         ex.input("in0", inMat);
 
         const int exRet = ex.extract("out0", outMat);
-        if (exRet != 0 || outMat.empty() || outMat.c < 3) {
+        if (exRet != 0 || outMat.empty() || outMat.c < 3 || outMat.w <= 0 || outMat.h <= 0) {
             LOGE("GFPGAN extract out0 failed: ret=%d, empty=%d", exRet, outMat.empty() ? 1 : 0);
+            return false;
+        }
+        const float sampleCenter = outMat.channel(0).row(outMat.h / 2)[outMat.w / 2];
+        if (!std::isfinite(sampleCenter)) {
+            LOGE("GFPGAN output contained non-finite values; rejecting run");
             return false;
         }
         return true;

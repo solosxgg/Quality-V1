@@ -10,6 +10,10 @@ set(ncnn_DIR "${NCNN_ROOT}/${ANDROID_ABI}/lib/cmake/ncnn")
 
 find_package(ncnn REQUIRED)
 
+if(DEFINED NCNN_VULKAN AND NOT NCNN_VULKAN)
+    message(FATAL_ERROR "NCNN_VULKAN must be enabled in linked ncnn package")
+endif()
+
 add_library(topaz_upscaler SHARED
     upscaler.cpp
     rife_interpolator.cpp

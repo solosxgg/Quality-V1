@@ -22,7 +22,7 @@ public:
     void release();
 
     // Returns true if Vulkan GPU compute is active
-    bool isUsingVulkan() const { return useVulkan_; }
+    bool isUsingVulkan() const;
 
     // Restores an RGBA8888 face crop (resizes to 512x512, runs GFPGAN, resizes back to width x height)
     bool restoreFaceRgba(

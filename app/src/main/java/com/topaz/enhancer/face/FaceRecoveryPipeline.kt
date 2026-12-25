@@ -38,10 +38,12 @@ class FaceRecoveryPipeline {
         private const val TAG = "FaceRecoveryPipeline"
         private const val DETECTION_MAX_EDGE = 1280
         private const val VIDEO_DETECTION_MAX_EDGE = 960
-        private const val CROP_EXPANSION_FACTOR = 1.7f
+        private const val CROP_EXPANSION_FACTOR = 1.30f
         private const val MIN_CROP_SIZE_PX = 16
-        private const val FEATHER_INNER_RADIUS = 0.55f
-        private const val FEATHER_OUTER_RADIUS = 0.96f
+        private const val FACE_ELLIPSE_RX_FACTOR = 0.80f
+        private const val FACE_ELLIPSE_RY_FACTOR = 0.85f
+        private const val FEATHER_INNER_RADIUS = 0.45f
+        private const val FEATHER_OUTER_RADIUS = 1.00f
 
         // Serializes access to the native singleton GFPGAN instance between Photo and Video jobs.
         private val nativeRestorerMutex = Mutex()
@@ -306,24 +308,31 @@ class FaceRecoveryPipeline {
         private fun blendWithEllipticalFeather(
             dstArgb: IntArray,
             restoredRgba: ByteArray,
+            cropX0: Int,
+            cropY0: Int,
             width: Int,
             height: Int,
+            faceBox: RectF,
             faceStrength: Float
         ) {
-            val invHalfW = 2.0f / width.toFloat()
-            val invHalfH = 2.0f / height.toFloat()
-            val centerX = (width - 1) * 0.5f
-            val centerY = (height - 1) * 0.5f
+            // Restrict mask strictly inside the ML Kit face bounding box (0.80x horizontal, 0.85x vertical)
+            // so GFPGAN pixels never bleed onto hair, headwear, or sky background.
+            val faceCenterX = ((faceBox.left + faceBox.right) * 0.5f) - cropX0.toFloat()
+            val faceCenterY = ((faceBox.top + faceBox.bottom) * 0.5f) - cropY0.toFloat()
+            val rxOuter = (faceBox.width() * 0.5f * FACE_ELLIPSE_RX_FACTOR).coerceAtLeast(2.0f)
+            val ryOuter = (faceBox.height() * 0.5f * FACE_ELLIPSE_RY_FACTOR).coerceAtLeast(2.0f)
+            val invRx = 1.0f / rxOuter
+            val invRy = 1.0f / ryOuter
             val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
             val pi = Math.PI.toFloat()
 
             for (y in 0 until height) {
-                val ny = (y - centerY) * invHalfH
+                val ny = (y - faceCenterY) * invRy
                 val nySq = ny * ny
                 val rowOffset = y * width
 
                 for (x in 0 until width) {
-                    val nx = (x - centerX) * invHalfW
+                    val nx = (x - faceCenterX) * invRx
                     val r = sqrt(nx * nx + nySq)
 
                     if (r >= FEATHER_OUTER_RADIUS) {
@@ -369,6 +378,8 @@ class FaceRecoveryPipeline {
             y0: Int,
             cropW: Int,
             cropH: Int,
+            faceBox: RectF,
+            normRot: Int,
             restoredRgba: ByteArray,
             faceStrength: Float
         ) {
@@ -378,17 +389,21 @@ class FaceRecoveryPipeline {
             val strength = faceStrength.coerceIn(0f, 1f)
             if (strength <= 0.001f) return
 
-            val invHalfW = 2.0f / cropW.toFloat()
-            val invHalfH = 2.0f / cropH.toFloat()
-            val centerX = (cropW - 1) * 0.5f
-            val centerY = (cropH - 1) * 0.5f
+            val horizScale = if (normRot == 90 || normRot == 270) FACE_ELLIPSE_RY_FACTOR else FACE_ELLIPSE_RX_FACTOR
+            val vertScale = if (normRot == 90 || normRot == 270) FACE_ELLIPSE_RX_FACTOR else FACE_ELLIPSE_RY_FACTOR
+            val faceCenterX = ((faceBox.left + faceBox.right) * 0.5f) - x0.toFloat()
+            val faceCenterY = ((faceBox.top + faceBox.bottom) * 0.5f) - y0.toFloat()
+            val rxOuter = (faceBox.width() * 0.5f * horizScale).coerceAtLeast(2.0f)
+            val ryOuter = (faceBox.height() * 0.5f * vertScale).coerceAtLeast(2.0f)
+            val invRx = 1.0f / rxOuter
+            val invRy = 1.0f / ryOuter
             val featherSpan = FEATHER_OUTER_RADIUS - FEATHER_INNER_RADIUS
             val pi = Math.PI.toFloat()
 
             for (y in 0 until cropH) {
                 val fy = y0 + y
                 if (fy < 0 || fy >= frameH) continue
-                val ny = (y - centerY) * invHalfH
+                val ny = (y - faceCenterY) * invRy
                 val nySq = ny * ny
                 val frameRowStart = (fy * frameW + x0) * 4
                 val cropRowStart = y * cropW * 4
@@ -396,7 +411,7 @@ class FaceRecoveryPipeline {
                 for (x in 0 until cropW) {
                     val fx = x0 + x
                     if (fx < 0 || fx >= frameW) continue
-                    val nx = (x - centerX) * invHalfW
+                    val nx = (x - faceCenterX) * invRx
                     val r = sqrt(nx * nx + nySq)
                     if (r >= FEATHER_OUTER_RADIUS) continue
 
@@ -512,12 +527,15 @@ class FaceRecoveryPipeline {
 
                     currentCoroutineContext().ensureActive()
 
-                    // 4. Blend restored face back with a smooth elliptical feathered cosine mask
+                    // 4. Blend restored face back with an inner-face elliptical feathered cosine mask
                     blendWithEllipticalFeather(
                         dstArgb = cropPixels,
                         restoredRgba = restoredRgba,
+                        cropX0 = x0,
+                        cropY0 = y0,
                         width = cropW,
                         height = cropH,
+                        faceBox = box,
                         faceStrength = strength
                     )
 
@@ -613,6 +631,8 @@ class FaceRecoveryPipeline {
                         y0 = y0,
                         cropW = cropW,
                         cropH = cropH,
+                        faceBox = clampedBox,
+                        normRot = normRot,
                         restoredRgba = restoredCoded,
                         faceStrength = faceStrength
                     )

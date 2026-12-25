@@ -1163,18 +1163,22 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val resCapPx = activeSettings.maxOutputResolution.maxEdgePx
                 var resolutionNote: String? = null
                 if (resCapPx > 0) {
-                    val maxInputEdge = (resCapPx.toFloat() / targetScale.toFloat()).toInt().coerceAtLeast(128)
                     val curLongEdge = max(inputBitmap.width, inputBitmap.height)
-                    if (curLongEdge > maxInputEdge) {
-                        val preScaled = withContext(Dispatchers.IO) {
-                            downsampleToExactEdge(inputBitmap, maxInputEdge)
+                    // NEVER shrink an HD photo (<= 2048px) below its original resolution before upscaling.
+                    // Only pre-downscale huge camera photos (> 2048px) to prevent OOM.
+                    if (curLongEdge > 2048) {
+                        val maxInputEdge = (resCapPx.toFloat() / targetScale.toFloat()).toInt().coerceAtLeast(1080)
+                        if (curLongEdge > maxInputEdge) {
+                            val preScaled = withContext(Dispatchers.IO) {
+                                downsampleToExactEdge(inputBitmap, maxInputEdge)
+                            }
+                            if (preScaled !== inputBitmap) {
+                                inputBitmap.recycle()
+                                inputBitmap = preScaled
+                                cleanupInputBitmap = inputBitmap
+                            }
+                            resolutionNote = "Smart ${activeSettings.maxOutputResolution.shortLabel} pre-fit (${rawSourceWidth}×${rawSourceHeight} → ${inputBitmap.width}×${inputBitmap.height} in)"
                         }
-                        if (preScaled !== inputBitmap) {
-                            inputBitmap.recycle()
-                            inputBitmap = preScaled
-                            cleanupInputBitmap = inputBitmap
-                        }
-                        resolutionNote = "Smart ${activeSettings.maxOutputResolution.shortLabel} cap (${rawSourceWidth}×${rawSourceHeight} → ${inputBitmap.width * targetScale}×${inputBitmap.height * targetScale})"
                     }
                 } else if (rawSourceWidth > inputBitmap.width || rawSourceHeight > inputBitmap.height) {
                     resolutionNote = "Smart ${activeSettings.maxOutputResolution.shortLabel} cap (${rawSourceWidth}×${rawSourceHeight} → ${inputBitmap.width * targetScale}×${inputBitmap.height * targetScale})"
@@ -1214,7 +1218,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val isVulkan = upscaler.nativeIsUsingVulkan()
                 val gfpganPaths = if (activeSettings.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
                 val runFaceRecovery = gfpganPaths != null && activeSettings.faceStrength > 0.001f
-                val backendTag = if (isVulkan) "Vulkan FP16" else "CPU"
+                val backendTag = if (isVulkan) "Vulkan FP16" else "CPU Mode"
                 val outInfo = "${formatCompactResolution(rawSourceWidth, rawSourceHeight)} → ${formatCompactResolution(outW, outH)} • $backendTag"
 
                 _uiState.update { cur ->
@@ -1223,7 +1227,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                             progress = 5,
                             isVulkan = isVulkan,
                             elapsedMs = System.currentTimeMillis() - startTime,
-                            stageLabel = "Preparing Vulkan GPU...",
+                            stageLabel = if (isVulkan) "Preparing Vulkan GPU..." else "CPU Mode — Preparing...",
                             outputInfoLabel = outInfo
                         )
                     } else {
@@ -1248,7 +1252,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val topazParams = activeSettings.topazParams.clamped()
                 val faceStrength = activeSettings.faceStrength
 
-                val outBitmap: Bitmap = Bitmap.createBitmap(
+                var outBitmap: Bitmap = Bitmap.createBitmap(
                     outW,
                     outH,
                     Bitmap.Config.ARGB_8888
@@ -1286,7 +1290,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                                 -1L
                             }
                             val stage = if (completedTiles == 0) {
-                                if (isVulkan) "Preparing Vulkan GPU..." else "Preparing AI Engine..."
+                                if (isVulkan) "Preparing Vulkan GPU..." else "CPU Mode — Preparing..."
                             } else {
                                 "Upscaling • Tile $completedTiles / $totalTiles"
                             }
@@ -1310,7 +1314,19 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 if (resultCode == NativeUpscaler.RESULT_CANCELLED) {
-                    timerJob.cancel()
+                    if (resCapPx > 0 && max(outBitmap.width, outBitmap.height) > resCapPx) {
+                    val cappedOut = withContext(Dispatchers.IO) {
+                        downsampleToExactEdge(outBitmap, resCapPx)
+                    }
+                    if (cappedOut !== outBitmap) {
+                        outBitmap.recycle()
+                        outBitmap = cappedOut
+                        cleanupOutBitmap = outBitmap
+                    }
+                    resolutionNote = "${activeSettings.maxOutputResolution.shortLabel} output cap (${rawSourceWidth}×${rawSourceHeight} → ${outBitmap.width}×${outBitmap.height})"
+                }
+
+                timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
                     cleanupOutBitmap = null
@@ -1319,7 +1335,19 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
                 if (resultCode != NativeUpscaler.RESULT_SUCCESS) {
-                    timerJob.cancel()
+                    if (resCapPx > 0 && max(outBitmap.width, outBitmap.height) > resCapPx) {
+                    val cappedOut = withContext(Dispatchers.IO) {
+                        downsampleToExactEdge(outBitmap, resCapPx)
+                    }
+                    if (cappedOut !== outBitmap) {
+                        outBitmap.recycle()
+                        outBitmap = cappedOut
+                        cleanupOutBitmap = outBitmap
+                    }
+                    resolutionNote = "${activeSettings.maxOutputResolution.shortLabel} output cap (${rawSourceWidth}×${rawSourceHeight} → ${outBitmap.width}×${outBitmap.height})"
+                }
+
+                timerJob.cancel()
                     outBitmap.recycle()
                     inputBitmap.recycle()
                     cleanupOutBitmap = null
@@ -1385,6 +1413,18 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                             upscaler.polishBitmap(outBitmap, topazParams, inputBitmap)
                         }
                     }
+                }
+
+                if (resCapPx > 0 && max(outBitmap.width, outBitmap.height) > resCapPx) {
+                    val cappedOut = withContext(Dispatchers.IO) {
+                        downsampleToExactEdge(outBitmap, resCapPx)
+                    }
+                    if (cappedOut !== outBitmap) {
+                        outBitmap.recycle()
+                        outBitmap = cappedOut
+                        cleanupOutBitmap = outBitmap
+                    }
+                    resolutionNote = "${activeSettings.maxOutputResolution.shortLabel} output cap (${rawSourceWidth}×${rawSourceHeight} → ${outBitmap.width}×${outBitmap.height})"
                 }
 
                 timerJob.cancel()
@@ -1459,9 +1499,13 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         val decodeOpts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
             val capPx = settings.maxOutputResolution.maxEdgePx
-            if (capPx > 0 && settings.preset != EnhancementPreset.AUTOPILOT && rawW > 0 && rawH > 0) {
-                val targetInEdge = (capPx.toFloat() / settings.scale.coerceAtLeast(1).toFloat()).toInt().coerceAtLeast(128)
-                val longEdge = max(rawW, rawH)
+            val longEdge = max(rawW, rawH)
+            // Only sub-sample huge camera photos (> 2048px); never shrink HD photos below original resolution
+            if (capPx > 0 && longEdge > 2048) {
+                val targetInEdge = max(
+                    2048,
+                    (capPx.toFloat() / settings.scale.coerceAtLeast(1).toFloat()).toInt().coerceAtLeast(1080)
+                )
                 var sample = 1
                 while (longEdge / (sample * 2) >= targetInEdge) {
                     sample *= 2

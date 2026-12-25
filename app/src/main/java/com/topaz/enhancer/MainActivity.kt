@@ -668,7 +668,7 @@ private fun PhotoTab(
                     etaMs = uiState.etaMs,
                     speedText = speedText,
                     outputInfoLabel = uiState.outputInfoLabel.ifBlank {
-                        if (uiState.isVulkan) "Vulkan FP16" else "CPU"
+                        if (uiState.isVulkan) "Vulkan FP16" else "CPU Mode"
                     },
                     isVulkan = uiState.isVulkan,
                     previewThumbnail = uiState.previewThumbnail,
@@ -724,7 +724,7 @@ private fun PhotoTab(
                             uiState.afterBitmap.width,
                             uiState.afterBitmap.height,
                             uiState.elapsedMs / 1000f,
-                            if (uiState.isVulkan) "Vulkan GPU" else "CPU",
+                            if (uiState.isVulkan) "Vulkan GPU" else "CPU Mode",
                             faceSuffix
                         ),
                         style = MaterialTheme.typography.bodySmall,
@@ -1797,7 +1797,7 @@ private fun VideoProgressCard(
         etaMs = videoState.etaMs,
         speedText = speedText,
         outputInfoLabel = videoState.outputInfoLabel.ifBlank {
-            if (videoState.isVulkan) "Vulkan FP16" else "CPU"
+            if (videoState.isVulkan) "Vulkan FP16" else "CPU Mode"
         },
         isVulkan = videoState.isVulkan,
         previewThumbnail = videoState.previewThumbnail,

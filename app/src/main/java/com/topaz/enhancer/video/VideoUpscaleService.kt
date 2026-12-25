@@ -269,7 +269,7 @@ object VideoJobStateHolder {
                         id = obj.getString("id"),
                         inputUriString = obj.getString("inputUriString"),
                         fileName = obj.optString("fileName", "Enhanced Video"),
-                        modelAssetPath = obj.optString("modelAssetPath", "models/realesr-animevideov3-x4"),
+                        modelAssetPath = obj.optString("modelAssetPath", "models/realesr-general-x4v3"),
                         presetName = obj.optString("presetName", "Proteus"),
                         scale = obj.optInt("scale", 4),
                         topazParams = restoredParams,

@@ -66,13 +66,18 @@ class ModelManager(context: Context) {
 
         val BUILT_IN_MODELS = listOf(
             BuiltInModelInfo(
-                name = "Real-ESRGAN x4plus",
-                subtitle = "General photo 2x/4x upscaler (NCNN-Vulkan)",
+                name = "Real-ESRGAN General v3",
+                subtitle = "Fast Photo 4K compact upscaler (NCNN-Vulkan, ~2.4 MB)",
                 sizeLabel = "Bundled"
             ),
             BuiltInModelInfo(
                 name = "Real-ESRGAN AnimeVideo v3",
                 subtitle = "Fast 2x/4x anime & edit upscaler (NCNN-Vulkan)",
+                sizeLabel = "Bundled"
+            ),
+            BuiltInModelInfo(
+                name = "Real-ESRGAN x4plus (Slow)",
+                subtitle = "Opt-in heavy 64 MB model (2–5 min on mobile)",
                 sizeLabel = "Bundled"
             ),
             BuiltInModelInfo(

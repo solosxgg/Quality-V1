@@ -26,7 +26,7 @@ public:
     void release();
 
     // Returns true if Vulkan GPU compute is active
-    bool isUsingVulkan() const { return useVulkan_; }
+    bool isUsingVulkan() const;
 
     // Compute normalized Mean Absolute Difference (MAD) on a downsampled luminance grid (~64x36)
     static float computeDownsampledMad(

@@ -10,6 +10,7 @@
 
 #include "cpu.h"
 #include "gpu.h"
+#include "vulkan_utils.h"
 
 #define TAG "TopazUpscaler"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -25,7 +26,8 @@ Upscaler::~Upscaler() {
 
 bool Upscaler::init(AAssetManager* assetManager, const std::string& modelBasePath) {
     if (initialized_ && loadedModelKey_ == modelBasePath) {
-        LOGI("Reusing cached NCNN model & Vulkan pipelines: %s", modelBasePath.c_str());
+        LOGI("Reusing cached NCNN model & Vulkan pipelines: %s (vulkan=%s)",
+             modelBasePath.c_str(), isUsingVulkan() ? "YES" : "NO");
         return true;
     }
 
@@ -36,41 +38,84 @@ bool Upscaler::init(AAssetManager* assetManager, const std::string& modelBasePat
         return false;
     }
 
-    int gpuCount = ncnn::get_gpu_count();
-    useVulkan_ = (gpuCount > 0);
-    LOGI("Detected Vulkan GPUs: %d. Using Vulkan: %s", gpuCount, useVulkan_ ? "YES" : "NO (CPU fallback)");
+    const int gpuCount = ensureVulkanGpuInstance();
+    const bool tryVulkan = (gpuCount > 0);
+    LOGI("Detected Vulkan GPUs: %d. Attempting Vulkan: %s", gpuCount, tryVulkan ? "YES" : "NO (CPU fallback)");
 
     const int threads = std::max(1, ncnn::get_cpu_count() - 2);
     ncnn::set_omp_num_threads(threads);
 
-    net_.opt.use_vulkan_compute = useVulkan_;
-    net_.opt.use_fp16_packed = true;
-    net_.opt.use_fp16_storage = true;
-    net_.opt.use_fp16_arithmetic = true;
-    net_.opt.num_threads = threads;
+    const std::string paramPath = modelBasePath + ".param";
+    const std::string binPath = modelBasePath + ".bin";
 
-    std::string paramPath = modelBasePath + ".param";
-    std::string binPath = modelBasePath + ".bin";
-
-    int retParam = net_.load_param(assetManager, paramPath.c_str());
-    if (retParam != 0) {
-        LOGE("Failed to load param: %s (err=%d)", paramPath.c_str(), retParam);
+    auto tryLoad = [&](bool enableVulkan, bool& outVulkanConfiguredBeforeLoad) -> bool {
         net_.clear();
-        return false;
+
+        // Configure ALL NCNN options and Vulkan device STRICTLY BEFORE load_param / load_model
+        net_.opt.use_vulkan_compute = enableVulkan;
+        net_.opt.use_fp16_packed = true;
+        net_.opt.use_fp16_storage = true;
+        net_.opt.use_fp16_arithmetic = true;
+        net_.opt.num_threads = threads;
+        if (enableVulkan) {
+            net_.set_vulkan_device(0);
+        }
+
+        outVulkanConfiguredBeforeLoad =
+            enableVulkan &&
+            net_.opt.use_vulkan_compute &&
+            (ncnn::get_gpu_count() > 0) &&
+            (net_.vulkan_device() != nullptr);
+
+        const int retParam = net_.load_param(assetManager, paramPath.c_str());
+        if (retParam != 0) {
+            LOGE("Failed to load param: %s (err=%d, vulkan=%d)", paramPath.c_str(), retParam, enableVulkan ? 1 : 0);
+            net_.clear();
+            return false;
+        }
+
+        const int retBin = net_.load_model(assetManager, binPath.c_str());
+        if (retBin != 0) {
+            LOGE("Failed to load model bin: %s (err=%d, vulkan=%d)", binPath.c_str(), retBin, enableVulkan ? 1 : 0);
+            net_.clear();
+            return false;
+        }
+        return true;
+    };
+
+    bool vulkanConfiguredBeforeLoad = false;
+    bool loaded = false;
+    if (tryVulkan) {
+        loaded = tryLoad(true, vulkanConfiguredBeforeLoad);
+        if (!loaded) {
+            LOGE("Vulkan load failed for %s; falling back to CPU mode", modelBasePath.c_str());
+        }
     }
-
-    int retBin = net_.load_model(assetManager, binPath.c_str());
-    if (retBin != 0) {
-        LOGE("Failed to load model bin: %s (err=%d)", binPath.c_str(), retBin);
-        net_.clear();
+    if (!loaded) {
+        loaded = tryLoad(false, vulkanConfiguredBeforeLoad);
+    }
+    if (!loaded) {
         return false;
     }
 
     loadedModelKey_ = modelBasePath;
     initialized_ = true;
-    LOGI("Model loaded & cached successfully: %s (tile=%d, pad=%d, threads=%d)",
-         modelBasePath.c_str(), recommendedTileSize(), recommendedPad(), threads);
+    useVulkan_ = vulkanConfiguredBeforeLoad &&
+                 (ncnn::get_gpu_count() > 0) &&
+                 net_.opt.use_vulkan_compute &&
+                 (net_.vulkan_device() != nullptr);
+
+    LOGI("Model loaded & cached: %s (vulkan=%s, tile=%d, pad=%d, threads=%d)",
+         modelBasePath.c_str(), useVulkan_ ? "YES" : "NO", recommendedTileSize(), recommendedPad(), threads);
     return true;
+}
+
+bool Upscaler::isUsingVulkan() const {
+    return initialized_ &&
+           useVulkan_ &&
+           net_.opt.use_vulkan_compute &&
+           (ncnn::get_gpu_count() > 0) &&
+           (net_.vulkan_device() != nullptr);
 }
 
 void Upscaler::release() {
@@ -86,7 +131,8 @@ int Upscaler::recommendedTileSize() const {
     if (loadedModelKey_.find("x4plus") != std::string::npos) {
         return 128;
     }
-    return 256;
+    // Larger 384x384 tiles on Vulkan GPU cut a 1080p photo to ~15 tiles for compact v3 models
+    return isUsingVulkan() ? 384 : 256;
 }
 
 int Upscaler::recommendedPad() const {
