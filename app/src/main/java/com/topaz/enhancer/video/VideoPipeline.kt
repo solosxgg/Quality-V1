@@ -168,24 +168,37 @@ class VideoPipeline(private val context: Context) {
         enableFaceRecovery: Boolean = false,
         faceStrength: Float = 0.70f,
         gfpganPaths: Pair<String, String>? = null,
+        maxDurationUs: Long? = null,
         cancelFlag: AtomicBoolean,
         beforeFrameThermalCheck: (suspend (completedFrames: Int, totalFrames: Int) -> Unit)? = null,
         onStatusNote: ((String) -> Unit)? = null,
+        onOutputInfo: ((String) -> Unit)? = null,
+        onPreviewThumbnail: ((android.graphics.Bitmap) -> Unit)? = null,
         onProgress: (
             completedFrames: Int,
             totalFrames: Int,
             currentTileProgress: Int,
             isVulkan: Boolean,
-            sceneCutsSkipped: Int
+            sceneCutsSkipped: Int,
+            stageLabel: String
         ) -> Unit
     ): VideoPipelineResult {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
         val metadata = extractMetadata(inputUri)
             ?: return VideoPipelineResult(-1, errorMessage = "Unable to read video metadata.")
-        val totalOutFrames = if (enableRife) {
-            max(1, metadata.estimatedFrames * 2 - 1)
+        val sourceDurationUs = metadata.durationMs * 1000L
+        val trimActive = maxDurationUs != null && maxDurationUs > 0L && (sourceDurationUs <= 0L || maxDurationUs < sourceDurationUs)
+        val effectiveDurationUs = if (trimActive) maxDurationUs!! else sourceDurationUs
+        val effectiveDurationMs = (effectiveDurationUs / 1000L).coerceAtLeast(1L)
+        val estimatedInputFrames = if (trimActive) {
+            max(1, ((effectiveDurationUs / 1_000_000.0) * metadata.fps).roundToInt())
         } else {
             max(1, metadata.estimatedFrames)
+        }
+        val totalOutFrames = if (enableRife) {
+            max(1, estimatedInputFrames * 2 - 1)
+        } else {
+            estimatedInputFrames
         }
 
         val needUpscaler = scale > 1
@@ -271,7 +284,7 @@ class VideoPipeline(private val context: Context) {
                 rotation = rotationDegrees,
                 scale = scale,
                 fps = outputFps,
-                durationMs = metadata.durationMs,
+                durationMs = effectiveDurationMs,
                 requestedCodec = codecOption,
                 bitrateTier = bitrateTier
             )
@@ -303,6 +316,11 @@ class VideoPipeline(private val context: Context) {
             val isVulkan = (needUpscaler && upscalerVulkan) ||
                 (enableRife && rifeVulkan) ||
                 (faceSession?.usedVulkan == true)
+
+            val inResTag = formatCompactRes(metadata.width.coerceAtLeast(inWidth), metadata.height.coerceAtLeast(inHeight))
+            val outResTag = formatCompactRes(outDisplayWidth, outDisplayHeight)
+            val backendTag = if (isVulkan) "Vulkan FP16" else "CPU"
+            onOutputInfo?.invoke("$inResTag → $outResTag • $backendTag")
 
             // Configure Hardware Video Encoder (never set KEY_ROTATION here; MediaMuxer.setOrientationHint handles rotation)
             val outUseBt709 = outHeight >= 720
@@ -427,6 +445,44 @@ class VideoPipeline(private val context: Context) {
             var sceneCutsSkipped = 0
             var hasPrevFrame = false
             var prevPtsUs = 0L
+            var emittedThumbnail = false
+
+            fun emitFirstFrameThumbnail(rgba: ByteArray) {
+                if (emittedThumbnail || onPreviewThumbnail == null || inWidth <= 0 || inHeight <= 0) return
+                emittedThumbnail = true
+                try {
+                    val targetMax = 384
+                    val longest = max(inWidth, inHeight)
+                    val ratio = if (longest > targetMax) targetMax.toFloat() / longest.toFloat() else 1f
+                    val tw = (inWidth * ratio).roundToInt().coerceAtLeast(1)
+                    val th = (inHeight * ratio).roundToInt().coerceAtLeast(1)
+                    val pixels = IntArray(tw * th)
+                    val stepX = inWidth.toFloat() / tw.toFloat()
+                    val stepY = inHeight.toFloat() / th.toFloat()
+                    for (dy in 0 until th) {
+                        val sy = (dy * stepY).toInt().coerceIn(0, inHeight - 1)
+                        val rowBase = sy * inWidth
+                        val dstRow = dy * tw
+                        for (dx in 0 until tw) {
+                            val sx = (dx * stepX).toInt().coerceIn(0, inWidth - 1)
+                            val bIdx = (rowBase + sx) * 4
+                            val r = rgba[bIdx].toInt() and 0xFF
+                            val g = rgba[bIdx + 1].toInt() and 0xFF
+                            val b = rgba[bIdx + 2].toInt() and 0xFF
+                            pixels[dstRow + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                    }
+                    val bmp = android.graphics.Bitmap.createBitmap(pixels, tw, th, android.graphics.Bitmap.Config.ARGB_8888)
+                    val finalBmp = if (rotationDegrees != 0) {
+                        val m = android.graphics.Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+                        android.graphics.Bitmap.createBitmap(bmp, 0, 0, tw, th, m, true).also { bmp.recycle() }
+                    } else {
+                        bmp
+                    }
+                    onPreviewThumbnail(finalBmp)
+                } catch (_: Exception) {
+                }
+            }
 
             fun drainEncoder() {
                 while (true) {
@@ -478,20 +534,28 @@ class VideoPipeline(private val context: Context) {
 
                 if (needUpscaler) {
                     val targetBuf = if (needsResizeToEncoder) upscaledRgba else outRgba
-                    val res = upscaler.upscaleRgba(
+                    val frameDisplayIdx = outFrameCount + 1
+                    val totalDisplay = max(frameDisplayIdx, totalOutFrames)
+                    val res = upscaler.upscaleRgbaWithTiles(
                         inRgba = rgba,
                         width = inWidth,
                         height = inHeight,
                         outRgba = targetBuf,
                         params = upscaleParams,
                         scale = scale
-                    ) { tilePct ->
+                    ) { tilePct, completedTiles, totalTiles ->
+                        val stage = if (completedTiles == 0) {
+                            if (outFrameCount == 0) "Preparing Vulkan GPU..." else "Upscaling • Frame $frameDisplayIdx / $totalDisplay"
+                        } else {
+                            "Upscaling • Frame $frameDisplayIdx / $totalDisplay • Tile $completedTiles / $totalTiles"
+                        }
                         onProgress(
                             outFrameCount,
-                            max(outFrameCount + 1, totalOutFrames),
+                            totalDisplay,
                             tilePct,
                             isVulkan,
-                            sceneCutsSkipped
+                            sceneCutsSkipped,
+                            stage
                         )
                     }
                     if (res != NativeUpscaler.RESULT_SUCCESS) {
@@ -516,6 +580,14 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (activeFaceSession != null) {
+                    onProgress(
+                        outFrameCount,
+                        max(outFrameCount + 1, totalOutFrames),
+                        85,
+                        isVulkan,
+                        sceneCutsSkipped,
+                        "Restoring Faces • Frame ${outFrameCount + 1} / ${max(outFrameCount + 1, totalOutFrames)}"
+                    )
                     activeFaceSession.processFrameRgba(
                         frameRgba = outRgba,
                         width = outWidth,
@@ -525,6 +597,14 @@ class VideoPipeline(private val context: Context) {
                 }
 
                 if (deferPolish && hasPolish) {
+                    onProgress(
+                        outFrameCount,
+                        max(outFrameCount + 1, totalOutFrames),
+                        95,
+                        isVulkan,
+                        sceneCutsSkipped,
+                        "Applying Topaz Polish..."
+                    )
                     upscaler.polishRgba(outRgba, outWidth, outHeight, effectiveParams, rgba, inWidth, inHeight)
                 }
 
@@ -567,7 +647,9 @@ class VideoPipeline(private val context: Context) {
                     max(outFrameCount, totalOutFrames),
                     0,
                     isVulkan,
-                    sceneCutsSkipped
+                    sceneCutsSkipped,
+                    if (enableRife) "Interpolating & Encoding • Frame $outFrameCount / ${max(outFrameCount, totalOutFrames)}"
+                    else "Encoding • Frame $outFrameCount / ${max(outFrameCount, totalOutFrames)}"
                 )
                 return 0
             }
@@ -595,11 +677,12 @@ class VideoPipeline(private val context: Context) {
                     if (inIdx >= 0) {
                         val buf = decoder.getInputBuffer(inIdx)!!
                         val sampleSize = videoExtractor.readSampleData(buf, 0)
-                        if (sampleSize < 0) {
+                        val pts = if (sampleSize >= 0) videoExtractor.sampleTime else 0L
+                        val reachedTrimLimit = maxDurationUs != null && sampleSize >= 0 && pts >= maxDurationUs
+                        if (sampleSize < 0 || reachedTrimLimit) {
                             decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val pts = videoExtractor.sampleTime
                             decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
                             videoExtractor.advance()
                         }
@@ -655,7 +738,13 @@ class VideoPipeline(private val context: Context) {
                             decoder.releaseOutputBuffer(outIdx, false)
 
                             val currPtsUs = decInfo.presentationTimeUs
-                            if (!enableRife || rife == null) {
+                            val beyondTrim = maxDurationUs != null && currPtsUs >= maxDurationUs && outFrameCount > 0
+                            if (!beyondTrim) {
+                                emitFirstFrameThumbnail(currRgba)
+                            }
+                            if (beyondTrim) {
+                                // Skip decoded tail frames past trim boundary
+                            } else if (!enableRife || rife == null) {
                                 val status = processAndEncodeFrame(currRgba, currPtsUs, forceFaceDetect = (outFrameCount == 0))
                                 if (status != 0) {
                                     return VideoPipelineResult(
@@ -796,7 +885,7 @@ class VideoPipeline(private val context: Context) {
                 drainEncoder()
             }
 
-            // 4. Passthrough original audio track verbatim (no re-encoding)
+            // 4. Passthrough original audio track verbatim (no re-encoding, trimmed if maxDurationUs set)
             if (muxerStarted && audioExtractor != null && muxerAudioTrack != -1 && !cancelFlag.get()) {
                 val audioBuf = ByteBuffer.allocate(512 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
@@ -804,9 +893,13 @@ class VideoPipeline(private val context: Context) {
                     audioBuf.clear()
                     val sampleSize = audioExtractor.readSampleData(audioBuf, 0)
                     if (sampleSize < 0) break
+                    val audioPtsUs = audioExtractor.sampleTime
+                    if (maxDurationUs != null && audioPtsUs >= maxDurationUs) {
+                        break
+                    }
                     audioInfo.offset = 0
                     audioInfo.size = sampleSize
-                    audioInfo.presentationTimeUs = audioExtractor.sampleTime
+                    audioInfo.presentationTimeUs = audioPtsUs
                     audioInfo.flags = audioExtractor.sampleFlags
                     muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
                     audioExtractor.advance()
@@ -838,8 +931,21 @@ class VideoPipeline(private val context: Context) {
             try { audioExtractor?.release() } catch (_: Exception) {}
             try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
             try { muxer?.release() } catch (_: Exception) {}
-            try { if (upscalerInitialized) upscaler.nativeRelease() } catch (_: Exception) {}
+            // Keep NativeUpscaler NCNN/Vulkan pipeline cached across video & photo runs
             try { if (rifeInitialized) rife?.nativeRelease() } catch (_: Exception) {}
+        }
+    }
+
+    private fun formatCompactRes(width: Int, height: Int): String {
+        val shortEdge = min(width, height)
+        val longEdge = max(width, height)
+        return when {
+            shortEdge >= 2160 || longEdge >= 3840 -> "4K"
+            shortEdge >= 1440 || longEdge >= 2560 -> "1440p"
+            shortEdge >= 1080 || longEdge >= 1920 -> "1080p"
+            shortEdge >= 720 || longEdge >= 1280 -> "720p"
+            shortEdge > 0 -> "${shortEdge}p"
+            else -> "${width}x${height}"
         }
     }
 

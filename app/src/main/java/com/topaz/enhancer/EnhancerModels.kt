@@ -59,10 +59,63 @@ object ModelAssets {
 
     fun displayNameFor(assetPath: String): String {
         return when (assetPath) {
-            MODEL_ANIME_V3 -> "AnimeVideo v3"
-            else -> "Real-ESRGAN x4plus"
+            MODEL_ANIME_V3 -> "Fast 4K (Recommended)"
+            else -> "Ultra HQ Detail (Slower)"
         }
     }
+
+    fun shortNameFor(assetPath: String): String {
+        return when (assetPath) {
+            MODEL_ANIME_V3 -> "Fast 4K"
+            else -> "Ultra HQ"
+        }
+    }
+
+    fun isHeavyModel(assetPath: String): Boolean = assetPath == MODEL_X4PLUS
+}
+
+enum class PhotoResolutionCap(
+    val shortLabel: String,
+    val displayName: String,
+    val maxEdgePx: Int
+) {
+    CAP_2K(
+        shortLabel = "2K",
+        displayName = "2K (2048px)",
+        maxEdgePx = 2048
+    ),
+    CAP_4K(
+        shortLabel = "4K",
+        displayName = "4K (3840px)",
+        maxEdgePx = 3840
+    ),
+    UNCAPPED(
+        shortLabel = "Uncapped",
+        displayName = "Uncapped",
+        maxEdgePx = 0
+    )
+}
+
+enum class VideoTrimDuration(
+    val shortLabel: String,
+    val displayName: String,
+    val maxDurationUs: Long?
+) {
+    FIRST_3S(
+        shortLabel = "3s Test",
+        displayName = "First 3s (Fast Test)",
+        maxDurationUs = 3_000_000L
+    ),
+    FIRST_5S(
+        shortLabel = "5s Test",
+        displayName = "First 5s",
+        maxDurationUs = 5_000_000L
+    ),
+    FULL(
+        shortLabel = "Full",
+        displayName = "Full Video",
+        maxDurationUs = null
+    )
 }
 
 enum class EnhancementPreset(
@@ -79,7 +132,7 @@ enum class EnhancementPreset(
         displayName = "Autopilot",
         subtitle = "Auto",
         description = "Inspects resolution, noise, sharpness & faces to auto-configure settings",
-        modelAssetPath = ModelAssets.MODEL_X4PLUS,
+        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
         defaultScale = 4,
         defaultParams = TopazParams(
             sharpen = 0.65f,
@@ -90,10 +143,40 @@ enum class EnhancementPreset(
             originalMix = 0.15f
         )
     ),
+    THEIA(
+        displayName = "Theia",
+        subtitle = "Fast 4K",
+        description = "Fast 4K GPU Engine • ~15x faster mobile render with clean sharpening",
+        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
+        defaultScale = 4,
+        defaultParams = TopazParams(
+            sharpen = 0.60f,
+            recoverDetail = 0.45f,
+            denoise = 0.20f,
+            antiHalo = 0.65f,
+            filmGrain = 0.10f,
+            originalMix = 0.15f
+        )
+    ),
+    GAIA(
+        displayName = "Gaia",
+        subtitle = "Edit / Anime 4K",
+        description = "Fast 4K Engine • Crisp edges, strong anti-halo & clean shading",
+        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
+        defaultScale = 4,
+        defaultParams = TopazParams(
+            sharpen = 0.75f,
+            recoverDetail = 0.50f,
+            denoise = 0.40f,
+            antiHalo = 0.85f,
+            filmGrain = 0.05f,
+            originalMix = 0.10f
+        )
+    ),
     PROTEUS(
         displayName = "Proteus",
-        subtitle = "Fine Detail",
-        description = "Real-ESRGAN x4plus • Balanced fine detail & natural micro-contrast",
+        subtitle = "Ultra HQ",
+        description = "Ultra HQ Detail (x4plus) • Heavy desktop-grade detail for small/blurry photos",
         modelAssetPath = ModelAssets.MODEL_X4PLUS,
         defaultScale = 4,
         defaultParams = TopazParams(
@@ -108,7 +191,7 @@ enum class EnhancementPreset(
     IRIS(
         displayName = "Iris",
         subtitle = "Portrait & Face",
-        description = "Real-ESRGAN x4plus + GFPGAN • Gentle sharpening & skin-safe grain",
+        description = "Ultra HQ + GFPGAN • Gentle sharpening & skin-safe portrait restoration",
         modelAssetPath = ModelAssets.MODEL_X4PLUS,
         defaultScale = 4,
         defaultParams = TopazParams(
@@ -121,36 +204,6 @@ enum class EnhancementPreset(
         ),
         defaultFaceRecovery = true,
         defaultFaceStrength = 0.75f
-    ),
-    GAIA(
-        displayName = "Gaia",
-        subtitle = "Edit / Anime 4K",
-        description = "AnimeVideo v3 • Crisp edges, strong anti-halo & clean shading",
-        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
-        defaultScale = 4,
-        defaultParams = TopazParams(
-            sharpen = 0.75f,
-            recoverDetail = 0.50f,
-            denoise = 0.40f,
-            antiHalo = 0.85f,
-            filmGrain = 0.05f,
-            originalMix = 0.10f
-        )
-    ),
-    THEIA(
-        displayName = "Theia",
-        subtitle = "Fast 4K",
-        description = "AnimeVideo v3 • High-speed 4K render with clean sharpening",
-        modelAssetPath = ModelAssets.MODEL_ANIME_V3,
-        defaultScale = 4,
-        defaultParams = TopazParams(
-            sharpen = 0.60f,
-            recoverDetail = 0.45f,
-            denoise = 0.20f,
-            antiHalo = 0.65f,
-            filmGrain = 0.10f,
-            originalMix = 0.15f
-        )
     )
 }
 
@@ -171,20 +224,21 @@ data class CustomPreset(
 )
 
 data class PhotoStudioSettings(
-    val preset: EnhancementPreset = EnhancementPreset.PROTEUS,
-    val modelAssetPath: String = EnhancementPreset.PROTEUS.modelAssetPath,
-    val scale: Int = EnhancementPreset.PROTEUS.defaultScale,
-    val topazParams: TopazParams = EnhancementPreset.PROTEUS.defaultParams,
+    val preset: EnhancementPreset = EnhancementPreset.THEIA,
+    val modelAssetPath: String = ModelAssets.MODEL_ANIME_V3,
+    val scale: Int = 4,
+    val topazParams: TopazParams = EnhancementPreset.THEIA.defaultParams,
+    val maxOutputResolution: PhotoResolutionCap = PhotoResolutionCap.CAP_4K,
     val enableFaceRecovery: Boolean = false,
     val faceStrength: Float = 0.75f,
     val activeCustomPresetId: String? = null
 )
 
 data class VideoStudioSettings(
-    val preset: EnhancementPreset = EnhancementPreset.PROTEUS,
-    val modelAssetPath: String = EnhancementPreset.PROTEUS.modelAssetPath,
-    val scale: Int = EnhancementPreset.PROTEUS.defaultScale,
-    val topazParams: TopazParams = EnhancementPreset.PROTEUS.defaultParams,
+    val preset: EnhancementPreset = EnhancementPreset.THEIA,
+    val modelAssetPath: String = ModelAssets.MODEL_ANIME_V3,
+    val scale: Int = 2,
+    val topazParams: TopazParams = EnhancementPreset.THEIA.defaultParams,
     val enableFaceRecovery: Boolean = false,
     val faceStrength: Float = 0.70f,
     val enableRife: Boolean = false,
@@ -193,6 +247,7 @@ data class VideoStudioSettings(
     val codec: VideoCodecOption = VideoCodecOption.H264,
     val bitrateTier: BitrateTier = BitrateTier.HIGH,
     val thermalAutoPause: Boolean = true,
+    val trimDuration: VideoTrimDuration = VideoTrimDuration.FIRST_3S,
     val activeCustomPresetId: String? = null
 )
 
@@ -296,6 +351,9 @@ data class VideoQueueItem(
     val codec: VideoCodecOption,
     val bitrateTier: BitrateTier,
     val thermalAutoPause: Boolean,
+    val maxDurationUs: Long? = null,
+    val trimLabel: String = "Full",
+    val outputInfoLabel: String = "",
     val status: VideoJobStatus = VideoJobStatus.PENDING,
     val currentFrame: Int = 0,
     val totalFrames: Int = 0,
@@ -333,7 +391,10 @@ sealed interface VideoUpscaleState {
         val sceneCutsSkipped: Int = 0,
         val isThermalPaused: Boolean = false,
         val batteryTempC: Float? = null,
-        val statusNote: String? = null
+        val statusNote: String? = null,
+        val stageLabel: String = "Preparing Vulkan GPU...",
+        val outputInfoLabel: String = "",
+        val previewThumbnail: Bitmap? = null
     ) : VideoUpscaleState
 
     data class Completed(

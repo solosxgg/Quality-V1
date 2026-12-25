@@ -10,6 +10,10 @@ class NativeUpscaler {
         fun onProgress(percent: Int)
     }
 
+    fun interface TileProgressCallback {
+        fun onProgress(percent: Int, completedTiles: Int, totalTiles: Int)
+    }
+
     companion object {
         init {
             System.loadLibrary("topaz_upscaler")
@@ -35,7 +39,7 @@ class NativeUpscaler {
         filmGrain: Float,
         originalMix: Float,
         scale: Int,
-        progressCallback: ProgressCallback?
+        progressCallback: TileProgressCallback?
     ): Int
 
     external fun nativeUpscaleRgba(
@@ -50,7 +54,7 @@ class NativeUpscaler {
         filmGrain: Float,
         originalMix: Float,
         scale: Int,
-        progressCallback: ProgressCallback? = null
+        progressCallback: TileProgressCallback? = null
     ): Int
 
     external fun nativePolishRgba(
@@ -86,6 +90,25 @@ class NativeUpscaler {
         scale: Int,
         progressCallback: ProgressCallback? = null
     ): Int {
+        val adapter = progressCallback?.let { cb ->
+            TileProgressCallback { pct, _, _ -> cb.onProgress(pct) }
+        }
+        return upscaleBitmapWithTiles(
+            inputBitmap = inputBitmap,
+            outputBitmap = outputBitmap,
+            params = params,
+            scale = scale,
+            progressCallback = adapter
+        )
+    }
+
+    fun upscaleBitmapWithTiles(
+        inputBitmap: Bitmap,
+        outputBitmap: Bitmap,
+        params: TopazParams,
+        scale: Int,
+        progressCallback: TileProgressCallback? = null
+    ): Int {
         return nativeUpscaleBitmap(
             inputBitmap = inputBitmap,
             outputBitmap = outputBitmap,
@@ -108,6 +131,29 @@ class NativeUpscaler {
         params: TopazParams,
         scale: Int,
         progressCallback: ProgressCallback? = null
+    ): Int {
+        val adapter = progressCallback?.let { cb ->
+            TileProgressCallback { pct, _, _ -> cb.onProgress(pct) }
+        }
+        return upscaleRgbaWithTiles(
+            inRgba = inRgba,
+            width = width,
+            height = height,
+            outRgba = outRgba,
+            params = params,
+            scale = scale,
+            progressCallback = adapter
+        )
+    }
+
+    fun upscaleRgbaWithTiles(
+        inRgba: ByteArray,
+        width: Int,
+        height: Int,
+        outRgba: ByteArray,
+        params: TopazParams,
+        scale: Int,
+        progressCallback: TileProgressCallback? = null
     ): Int {
         return nativeUpscaleRgba(
             inRgba = inRgba,

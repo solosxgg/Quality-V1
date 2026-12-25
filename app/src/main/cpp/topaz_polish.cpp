@@ -1,25 +1,37 @@
 #include "topaz_polish.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace topaz {
 
 namespace {
 
+constexpr std::array<float, 256> buildByteToFloatLut() {
+    std::array<float, 256> lut{};
+    for (int i = 0; i < 256; ++i) {
+        lut[i] = static_cast<float>(i) * (1.0f / 255.0f);
+    }
+    return lut;
+}
+
+constexpr std::array<float, 256> kByteToFloat = buildByteToFloatLut();
+
 inline float clamp01(float v) {
-    return std::max(0.0f, std::min(1.0f, v));
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
 inline float clampRange(float v, float lo, float hi) {
-    return std::max(lo, std::min(hi, v));
+    return v < lo ? lo : (v > hi ? hi : v);
 }
 
 inline uint8_t floatToByte(float v) {
     const int iv = static_cast<int>(v * 255.0f + 0.5f);
-    return static_cast<uint8_t>(std::max(0, std::min(255, iv)));
+    return static_cast<uint8_t>(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
 }
 
 inline uint32_t hashPixel(uint32_t x, uint32_t y) {
@@ -28,20 +40,22 @@ inline uint32_t hashPixel(uint32_t x, uint32_t y) {
     return h ^ (h >> 16);
 }
 
-inline float loadNorm(const uint8_t* buf, int width, int height, int x, int y, int c) {
-    const int cx = std::max(0, std::min(width - 1, x));
-    const int cy = std::max(0, std::min(height - 1, y));
-    const size_t idx = (static_cast<size_t>(cy) * static_cast<size_t>(width) + static_cast<size_t>(cx)) * 4 + c;
-    return static_cast<float>(buf[idx]) * (1.0f / 255.0f);
+inline float computeLumaFast(const uint8_t* px) {
+    return 0.2126f * kByteToFloat[px[0]] +
+           0.7152f * kByteToFloat[px[1]] +
+           0.0722f * kByteToFloat[px[2]];
 }
 
-inline float computeLumaNorm(const uint8_t* px) {
-    const float r = static_cast<float>(px[0]) * (1.0f / 255.0f);
-    const float g = static_cast<float>(px[1]) * (1.0f / 255.0f);
-    const float b = static_cast<float>(px[2]) * (1.0f / 255.0f);
-    return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+void computeLumaRow(const uint8_t* rgbaRow, float* lumaOut, int width) {
+    for (int x = 0; x < width; ++x) {
+        lumaOut[x] = computeLumaFast(rgbaRow + static_cast<size_t>(x) * 4);
+    }
 }
 
+/**
+ * Fast 3-row rolling edge-preserving bilateral denoise.
+ * Precomputes row luminance once per row and eliminates boundary clamping in interior pixels.
+ */
 void runEdgePreservingDenoise(
     const uint8_t* src,
     uint8_t* dst,
@@ -49,52 +63,103 @@ void runEdgePreservingDenoise(
     int height,
     float denoiseStrength
 ) {
-    static constexpr float kSpatial[3][3] = {
-        {1.0f, 2.0f, 1.0f},
-        {2.0f, 4.0f, 2.0f},
-        {1.0f, 2.0f, 1.0f}
-    };
-
     const float d = clamp01(denoiseStrength);
     const float rangeSigma = 0.025f + 0.14f * d;
-    const float invSigma = 1.0f / rangeSigma;
+    const float invSigmaSq = 1.0f / (rangeSigma * rangeSigma);
     const float blend = clamp01(d * 1.15f);
+    const size_t rowStride = static_cast<size_t>(width) * 4;
+
+    std::vector<float> lumaRing(static_cast<size_t>(width) * 3);
+    float* lumaRows[3] = {
+        lumaRing.data(),
+        lumaRing.data() + width,
+        lumaRing.data() + static_cast<size_t>(width) * 2
+    };
+
+    computeLumaRow(src, lumaRows[0], width);
+    computeLumaRow(src, lumaRows[1], width);
+    if (height > 1) {
+        computeLumaRow(src + rowStride, lumaRows[2], width);
+    } else {
+        std::memcpy(lumaRows[2], lumaRows[1], static_cast<size_t>(width) * sizeof(float));
+    }
+
+    auto bilatWeight = [invSigmaSq](float spatialW, float diff) -> float {
+        const float d2 = diff * diff * invSigmaSq;
+        return spatialW / (1.0f + d2 * d2);
+    };
 
     for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            const size_t centerIdx = (static_cast<size_t>(y) * width + x) * 4;
-            const float centerY = computeLumaNorm(src + centerIdx);
+        const int yPrev = (y > 0) ? (y - 1) : 0;
+        const int yNext = (y + 1 < height) ? (y + 1) : (height - 1);
 
-            float sumR = 0.0f;
-            float sumG = 0.0f;
-            float sumB = 0.0f;
-            float sumW = 0.0f;
+        const uint8_t* srcPrev = src + static_cast<size_t>(yPrev) * rowStride;
+        const uint8_t* srcCurr = src + static_cast<size_t>(y) * rowStride;
+        const uint8_t* srcNext = src + static_cast<size_t>(yNext) * rowStride;
+        uint8_t* dstRow = dst + static_cast<size_t>(y) * rowStride;
 
-            for (int dy = -1; dy <= 1; ++dy) {
-                const int ny = std::max(0, std::min(height - 1, y + dy));
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int nx = std::max(0, std::min(width - 1, x + dx));
-                    const size_t nIdx = (static_cast<size_t>(ny) * width + nx) * 4;
-                    const float nY = computeLumaNorm(src + nIdx);
-                    const float diff = std::fabs(nY - centerY) * invSigma;
-                    const float d2 = diff * diff;
-                    const float w = kSpatial[dy + 1][dx + 1] / (1.0f + d2 * d2);
+        const float* lPrev = lumaRows[0];
+        const float* lCurr = lumaRows[1];
+        const float* lNext = lumaRows[2];
 
-                    sumW += w;
-                    sumR += static_cast<float>(src[nIdx + 0]) * w;
-                    sumG += static_cast<float>(src[nIdx + 1]) * w;
-                    sumB += static_cast<float>(src[nIdx + 2]) * w;
-                }
-            }
+        auto filterPixel = [&](int x, int xl, int xr) {
+            const size_t cIdx = static_cast<size_t>(x) * 4;
+            const size_t lIdx = static_cast<size_t>(xl) * 4;
+            const size_t rIdx = static_cast<size_t>(xr) * 4;
+            const float cy = lCurr[x];
 
-            const float invW = 1.0f / std::max(sumW, 1e-6f);
-            const float inv255 = 1.0f / 255.0f;
+            const float w00 = bilatWeight(1.0f, lPrev[xl] - cy);
+            const float w10 = bilatWeight(2.0f, lPrev[x]  - cy);
+            const float w20 = bilatWeight(1.0f, lPrev[xr] - cy);
+            const float w01 = bilatWeight(2.0f, lCurr[xl] - cy);
+            const float w11 = 4.0f;
+            const float w21 = bilatWeight(2.0f, lCurr[xr] - cy);
+            const float w02 = bilatWeight(1.0f, lNext[xl] - cy);
+            const float w12 = bilatWeight(2.0f, lNext[x]  - cy);
+            const float w22 = bilatWeight(1.0f, lNext[xr] - cy);
+
+            const float invW = 1.0f / (w00 + w10 + w20 + w01 + w11 + w21 + w02 + w12 + w22);
+
             for (int c = 0; c < 3; ++c) {
-                const float origC = static_cast<float>(src[centerIdx + c]) * inv255;
-                const float filtC = (c == 0 ? sumR : (c == 1 ? sumG : sumB)) * invW * inv255;
-                dst[centerIdx + c] = floatToByte(clamp01(origC + (filtC - origC) * blend));
+                const float sum =
+                    kByteToFloat[srcPrev[lIdx + c]] * w00 +
+                    kByteToFloat[srcPrev[cIdx + c]] * w10 +
+                    kByteToFloat[srcPrev[rIdx + c]] * w20 +
+                    kByteToFloat[srcCurr[lIdx + c]] * w01 +
+                    kByteToFloat[srcCurr[cIdx + c]] * w11 +
+                    kByteToFloat[srcCurr[rIdx + c]] * w21 +
+                    kByteToFloat[srcNext[lIdx + c]] * w02 +
+                    kByteToFloat[srcNext[cIdx + c]] * w12 +
+                    kByteToFloat[srcNext[rIdx + c]] * w22;
+                const float origC = kByteToFloat[srcCurr[cIdx + c]];
+                const float filtC = sum * invW;
+                dstRow[cIdx + c] = floatToByte(clamp01(origC + (filtC - origC) * blend));
             }
-            dst[centerIdx + 3] = src[centerIdx + 3];
+            dstRow[cIdx + 3] = srcCurr[cIdx + 3];
+        };
+
+        // Left border
+        filterPixel(0, 0, width > 1 ? 1 : 0);
+
+        // Interior fast path (no boundary checks)
+        for (int x = 1; x < width - 1; ++x) {
+            filterPixel(x, x - 1, x + 1);
+        }
+
+        // Right border
+        if (width > 1) {
+            filterPixel(width - 1, width - 2, width - 1);
+        }
+
+        // Advance rolling luma rows
+        float* recycled = lumaRows[0];
+        lumaRows[0] = lumaRows[1];
+        lumaRows[1] = lumaRows[2];
+        lumaRows[2] = recycled;
+        if (y + 2 < height) {
+            computeLumaRow(src + static_cast<size_t>(y + 2) * rowStride, lumaRows[2], width);
+        } else {
+            std::memcpy(lumaRows[2], lumaRows[1], static_cast<size_t>(width) * sizeof(float));
         }
     }
 }
@@ -129,15 +194,30 @@ void applyTopazPolish(
     const bool doGrain = filmGrain > 0.001f;
     const bool hasExternalOrig = doOriginalMix && origRgba != nullptr && origWidth > 0 && origHeight > 0;
 
-    const size_t totalBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    std::vector<uint8_t> src(rgba, rgba + totalBytes);
+    const size_t rowStride = static_cast<size_t>(width) * 4;
+    const size_t totalBytes = rowStride * static_cast<size_t>(height);
+
+    // Keep heap usage minimal: when denoise is off, use a 3-row ring buffer (~width*12 bytes)
+    // instead of duplicating the entire 4K RGBA frame.
     std::vector<uint8_t> denoisedBuf;
-    const uint8_t* workBuf = src.data();
+    std::vector<uint8_t> origCopyForMix;
+    std::vector<uint8_t> ringStorage;
+    uint8_t* ringRows[3] = {nullptr, nullptr, nullptr};
 
     if (doDenoise) {
+        if (doOriginalMix && !hasExternalOrig) {
+            origCopyForMix.assign(rgba, rgba + totalBytes);
+        }
         denoisedBuf.resize(totalBytes);
-        runEdgePreservingDenoise(src.data(), denoisedBuf.data(), width, height, denoise);
-        workBuf = denoisedBuf.data();
+        runEdgePreservingDenoise(rgba, denoisedBuf.data(), width, height, denoise);
+    } else if (doDetailPass) {
+        ringStorage.resize(rowStride * 3);
+        ringRows[0] = ringStorage.data();
+        ringRows[1] = ringStorage.data() + rowStride;
+        ringRows[2] = ringStorage.data() + rowStride * 2;
+        std::memcpy(ringRows[0], rgba, rowStride);
+        std::memcpy(ringRows[1], rgba, rowStride);
+        std::memcpy(ringRows[2], rgba + rowStride, rowStride);
     }
 
     // FidelityFX CAS peak sharpness: -1 / lerp(8.0, 5.0, sharpen)
@@ -169,15 +249,12 @@ void applyTopazPolish(
 
     const float scaleY = hasExternalOrig ? (static_cast<float>(origHeight) / static_cast<float>(height)) : 1.0f;
     const float maxOrigY = hasExternalOrig ? static_cast<float>(origHeight - 1) : 0.0f;
-    const float inv255 = 1.0f / 255.0f;
 
     for (int y = 0; y < height; ++y) {
         int oy0 = 0;
         int oy1 = 0;
         float wy = 0.0f;
         float invWy = 1.0f;
-        const size_t origRow0Offset = hasExternalOrig ? static_cast<size_t>(oy0) : 0;
-        (void)origRow0Offset;
         if (hasExternalOrig) {
             const float fy = clampRange((static_cast<float>(y) + 0.5f) * scaleY - 0.5f, 0.0f, maxOrigY);
             oy0 = static_cast<int>(fy);
@@ -186,52 +263,62 @@ void applyTopazPolish(
             invWy = 1.0f - wy;
         }
 
-        const bool interiorY = (y > 0 && y < height - 1);
+        const uint8_t* rowPrev = nullptr;
+        const uint8_t* rowCurr = nullptr;
+        const uint8_t* rowNext = nullptr;
+        if (doDenoise) {
+            const int yp = (y > 0) ? (y - 1) : 0;
+            const int yn = (y + 1 < height) ? (y + 1) : (height - 1);
+            rowPrev = denoisedBuf.data() + static_cast<size_t>(yp) * rowStride;
+            rowCurr = denoisedBuf.data() + static_cast<size_t>(y) * rowStride;
+            rowNext = denoisedBuf.data() + static_cast<size_t>(yn) * rowStride;
+        } else if (doDetailPass) {
+            rowPrev = ringRows[0];
+            rowCurr = ringRows[1];
+            rowNext = ringRows[2];
+        } else {
+            rowCurr = rgba + static_cast<size_t>(y) * rowStride;
+        }
+
+        uint8_t* dstRow = rgba + static_cast<size_t>(y) * rowStride;
+        const uint8_t* internalOrigRow = doDenoise
+            ? (origCopyForMix.empty() ? nullptr : origCopyForMix.data() + static_cast<size_t>(y) * rowStride)
+            : rowCurr;
+
+        const size_t origRow0Base = hasExternalOrig ? static_cast<size_t>(oy0) * origWidth * 4 : 0;
+        const size_t origRow1Base = hasExternalOrig ? static_cast<size_t>(oy1) * origWidth * 4 : 0;
 
         for (int x = 0; x < width; ++x) {
-            const size_t outIdx = (static_cast<size_t>(y) * width + x) * 4;
+            const size_t px = static_cast<size_t>(x) * 4;
             float rgb[3];
 
             if (doDetailPass) {
-                const bool interior = interiorY && (x > 0 && x < width - 1);
-                for (int c = 0; c < 3; ++c) {
-                    float a, b, g, d, e, f, i, h, k;
-                    if (interior) {
-                        const size_t rowPrev = (static_cast<size_t>(y - 1) * width + x) * 4 + c;
-                        const size_t rowCurr = (static_cast<size_t>(y) * width + x) * 4 + c;
-                        const size_t rowNext = (static_cast<size_t>(y + 1) * width + x) * 4 + c;
-                        a = static_cast<float>(workBuf[rowPrev - 4]) * inv255;
-                        b = static_cast<float>(workBuf[rowPrev]) * inv255;
-                        g = static_cast<float>(workBuf[rowPrev + 4]) * inv255;
-                        d = static_cast<float>(workBuf[rowCurr - 4]) * inv255;
-                        e = static_cast<float>(workBuf[rowCurr]) * inv255;
-                        f = static_cast<float>(workBuf[rowCurr + 4]) * inv255;
-                        i = static_cast<float>(workBuf[rowNext - 4]) * inv255;
-                        h = static_cast<float>(workBuf[rowNext]) * inv255;
-                        k = static_cast<float>(workBuf[rowNext + 4]) * inv255;
-                    } else {
-                        a = loadNorm(workBuf, width, height, x - 1, y - 1, c);
-                        b = loadNorm(workBuf, width, height, x,     y - 1, c);
-                        g = loadNorm(workBuf, width, height, x + 1, y - 1, c);
-                        d = loadNorm(workBuf, width, height, x - 1, y,     c);
-                        e = loadNorm(workBuf, width, height, x,     y,     c);
-                        f = loadNorm(workBuf, width, height, x + 1, y,     c);
-                        i = loadNorm(workBuf, width, height, x - 1, y + 1, c);
-                        h = loadNorm(workBuf, width, height, x,     y + 1, c);
-                        k = loadNorm(workBuf, width, height, x + 1, y + 1, c);
-                    }
+                const size_t pxL = (x > 0) ? (px - 4) : 0;
+                const size_t pxR = (x + 1 < width) ? (px + 4) : px;
 
-                    float mn = std::min({b, d, e, f, h});
-                    float mx = std::max({b, d, e, f, h});
-                    const float mn2 = std::min({mn, a, g, i, k});
-                    const float mx2 = std::max({mx, a, g, i, k});
+                for (int c = 0; c < 3; ++c) {
+                    const float a = kByteToFloat[rowPrev[pxL + c]];
+                    const float b = kByteToFloat[rowPrev[px  + c]];
+                    const float g = kByteToFloat[rowPrev[pxR + c]];
+                    const float d = kByteToFloat[rowCurr[pxL + c]];
+                    const float e = kByteToFloat[rowCurr[px  + c]];
+                    const float f = kByteToFloat[rowCurr[pxR + c]];
+                    const float i = kByteToFloat[rowNext[pxL + c]];
+                    const float h = kByteToFloat[rowNext[px  + c]];
+                    const float k = kByteToFloat[rowNext[pxR + c]];
+
+                    float mn = std::min(e, std::min(std::min(b, d), std::min(f, h)));
+                    float mx = std::max(e, std::max(std::max(b, d), std::max(f, h)));
+                    const float mn2 = std::min(mn, std::min(std::min(a, g), std::min(i, k)));
+                    const float mx2 = std::max(mx, std::max(std::max(a, g), std::max(i, k)));
                     mn = 0.5f * (mn + mn2);
                     mx = 0.5f * (mx + mx2);
 
                     float val = e;
                     if (doSharpen) {
-                        const float safeMx = std::max(mx, 1e-4f);
-                        const float amp = std::sqrt(clamp01(std::min(mn, 2.0f - mx) / safeMx));
+                        const float safeMx = mx > 1e-4f ? mx : 1e-4f;
+                        const float ratio = clamp01(std::min(mn, 2.0f - mx) / safeMx);
+                        const float amp = std::sqrt(ratio);
                         const float w = amp * peak;
                         const float rcpWeight = 1.0f / (1.0f + 4.0f * w);
                         const float casVal = (e + w * (b + d + f + h)) * rcpWeight;
@@ -246,19 +333,19 @@ void applyTopazPolish(
                     }
 
                     // Neighborhood min/max overshoot clamping (Anti-Halo)
-                    val = std::max(mn - haloMargin, std::min(mx + haloMargin, val));
+                    val = clampRange(val, mn - haloMargin, mx + haloMargin);
                     rgb[c] = clamp01(val);
                 }
             } else {
-                rgb[0] = static_cast<float>(workBuf[outIdx + 0]) * inv255;
-                rgb[1] = static_cast<float>(workBuf[outIdx + 1]) * inv255;
-                rgb[2] = static_cast<float>(workBuf[outIdx + 2]) * inv255;
+                rgb[0] = kByteToFloat[rowCurr[px + 0]];
+                rgb[1] = kByteToFloat[rowCurr[px + 1]];
+                rgb[2] = kByteToFloat[rowCurr[px + 2]];
             }
 
             if (doOriginalMix) {
                 if (hasExternalOrig) {
-                    const int ox0 = origX0[x];
-                    const int ox1 = origX1[x];
+                    const size_t x0Off = static_cast<size_t>(origX0[x]) * 4;
+                    const size_t x1Off = static_cast<size_t>(origX1[x]) * 4;
                     const float wx = origWx[x];
                     const float invWx = 1.0f - wx;
 
@@ -267,21 +354,21 @@ void applyTopazPolish(
                     const float w01 = invWx * wy;
                     const float w11 = wx * wy;
 
-                    const size_t i00 = (static_cast<size_t>(oy0) * origWidth + ox0) * 4;
-                    const size_t i10 = (static_cast<size_t>(oy0) * origWidth + ox1) * 4;
-                    const size_t i01 = (static_cast<size_t>(oy1) * origWidth + ox0) * 4;
-                    const size_t i11 = (static_cast<size_t>(oy1) * origWidth + ox1) * 4;
+                    const size_t i00 = origRow0Base + x0Off;
+                    const size_t i10 = origRow0Base + x1Off;
+                    const size_t i01 = origRow1Base + x0Off;
+                    const size_t i11 = origRow1Base + x1Off;
 
                     for (int c = 0; c < 3; ++c) {
-                        const float origC = (static_cast<float>(origRgba[i00 + c]) * w00 +
-                                             static_cast<float>(origRgba[i10 + c]) * w10 +
-                                             static_cast<float>(origRgba[i01 + c]) * w01 +
-                                             static_cast<float>(origRgba[i11 + c]) * w11) * inv255;
+                        const float origC = kByteToFloat[origRgba[i00 + c]] * w00 +
+                                            kByteToFloat[origRgba[i10 + c]] * w10 +
+                                            kByteToFloat[origRgba[i01 + c]] * w01 +
+                                            kByteToFloat[origRgba[i11 + c]] * w11;
                         rgb[c] = clamp01(rgb[c] + (origC - rgb[c]) * originalMix);
                     }
-                } else {
+                } else if (internalOrigRow != nullptr) {
                     for (int c = 0; c < 3; ++c) {
-                        const float origC = static_cast<float>(src[outIdx + c]) * inv255;
+                        const float origC = kByteToFloat[internalOrigRow[px + c]];
                         rgb[c] = clamp01(rgb[c] + (origC - rgb[c]) * originalMix);
                     }
                 }
@@ -293,18 +380,30 @@ void applyTopazPolish(
                 const uint32_t h = hashPixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
                 const float u1 = static_cast<float>(h & 0xFFFFu) * (1.0f / 65535.0f);
                 const float u2 = static_cast<float>((h >> 16) & 0xFFFFu) * (1.0f / 65535.0f);
-                const float triNoise = (u1 + u2) - 1.0f;
-                const float delta = triNoise * grainAmp * lumaWeight;
+                const float delta = ((u1 + u2) - 1.0f) * grainAmp * lumaWeight;
 
                 rgb[0] = clamp01(rgb[0] + delta);
                 rgb[1] = clamp01(rgb[1] + delta);
                 rgb[2] = clamp01(rgb[2] + delta);
             }
 
-            rgba[outIdx + 0] = floatToByte(rgb[0]);
-            rgba[outIdx + 1] = floatToByte(rgb[1]);
-            rgba[outIdx + 2] = floatToByte(rgb[2]);
-            rgba[outIdx + 3] = src[outIdx + 3];
+            dstRow[px + 0] = floatToByte(rgb[0]);
+            dstRow[px + 1] = floatToByte(rgb[1]);
+            dstRow[px + 2] = floatToByte(rgb[2]);
+            dstRow[px + 3] = rowCurr[px + 3];
+        }
+
+        // Advance rolling ring buffer when reading directly from rgba
+        if (!doDenoise && doDetailPass) {
+            uint8_t* recycled = ringRows[0];
+            ringRows[0] = ringRows[1];
+            ringRows[1] = ringRows[2];
+            ringRows[2] = recycled;
+            if (y + 2 < height) {
+                std::memcpy(ringRows[2], rgba + static_cast<size_t>(y + 2) * rowStride, rowStride);
+            } else {
+                std::memcpy(ringRows[2], ringRows[1], rowStride);
+            }
         }
     }
 }
@@ -315,23 +414,23 @@ void downsample2xRgba(const uint8_t* srcRgba, int srcWidth, int srcHeight, uint8
     }
     const int dstWidth = srcWidth / 2;
     const int dstHeight = srcHeight / 2;
+    const size_t srcStride = static_cast<size_t>(srcWidth) * 4;
 
     for (int y = 0; y < dstHeight; ++y) {
-        const int sy = y * 2;
+        const uint8_t* row0 = srcRgba + static_cast<size_t>(y * 2) * srcStride;
+        const uint8_t* row1 = row0 + srcStride;
+        uint8_t* dstRow = dstRgba + static_cast<size_t>(y) * dstWidth * 4;
+
         for (int x = 0; x < dstWidth; ++x) {
-            const int sx = x * 2;
-            const size_t i00 = (static_cast<size_t>(sy) * srcWidth + sx) * 4;
-            const size_t i10 = i00 + 4;
-            const size_t i01 = i00 + static_cast<size_t>(srcWidth) * 4;
-            const size_t i11 = i01 + 4;
-            const size_t outIdx = (static_cast<size_t>(y) * dstWidth + x) * 4;
+            const size_t sx = static_cast<size_t>(x) * 8;
+            const size_t dx = static_cast<size_t>(x) * 4;
 
             for (int c = 0; c < 4; ++c) {
-                const int sum = static_cast<int>(srcRgba[i00 + c]) +
-                                static_cast<int>(srcRgba[i10 + c]) +
-                                static_cast<int>(srcRgba[i01 + c]) +
-                                static_cast<int>(srcRgba[i11 + c]);
-                dstRgba[outIdx + c] = static_cast<uint8_t>((sum + 2) >> 2);
+                const int sum = static_cast<int>(row0[sx + c]) +
+                                static_cast<int>(row0[sx + 4 + c]) +
+                                static_cast<int>(row1[sx + c]) +
+                                static_cast<int>(row1[sx + 4 + c]);
+                dstRow[dx + c] = static_cast<uint8_t>((sum + 2) >> 2);
             }
         }
     }

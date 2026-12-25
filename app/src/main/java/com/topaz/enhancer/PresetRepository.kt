@@ -13,6 +13,7 @@ class PresetRepository(context: Context) {
         private const val KEY_PHOTO_SETTINGS = "photo_studio_settings_json"
         private const val KEY_VIDEO_SETTINGS = "video_studio_settings_json"
         private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
+        private const val CURRENT_SCHEMA_VERSION = 2
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -20,10 +21,12 @@ class PresetRepository(context: Context) {
     fun savePhotoSettings(settings: PhotoStudioSettings) {
         try {
             val obj = JSONObject().apply {
+                put("schemaVersion", CURRENT_SCHEMA_VERSION)
                 put("preset", settings.preset.name)
                 put("modelAssetPath", settings.modelAssetPath)
                 put("scale", settings.scale)
                 put("topazParams", topazParamsToJson(settings.topazParams))
+                put("maxOutputResolution", settings.maxOutputResolution.name)
                 put("enableFaceRecovery", settings.enableFaceRecovery)
                 put("faceStrength", settings.faceStrength.toDouble())
                 put("activeCustomPresetId", settings.activeCustomPresetId ?: "")
@@ -37,16 +40,24 @@ class PresetRepository(context: Context) {
         val raw = prefs.getString(KEY_PHOTO_SETTINGS, null) ?: return PhotoStudioSettings()
         return try {
             val obj = JSONObject(raw)
-            val preset = parsePreset(obj.optString("preset"), EnhancementPreset.PROTEUS)
+            val schemaVersion = obj.optInt("schemaVersion", 1)
+            if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+                return PhotoStudioSettings().also { savePhotoSettings(it) }
+            }
+            val preset = parsePreset(obj.optString("preset"), EnhancementPreset.THEIA)
             val scale = obj.optInt("scale", preset.defaultScale).let { if (it == 2 || it == 4) it else 4 }
             val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", preset.modelAssetPath))
             val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: preset.defaultParams
+            val resCap = runCatching {
+                PhotoResolutionCap.valueOf(obj.optString("maxOutputResolution", PhotoResolutionCap.CAP_4K.name))
+            }.getOrDefault(PhotoResolutionCap.CAP_4K)
             val customId = obj.optString("activeCustomPresetId").takeIf { it.isNotBlank() }
             PhotoStudioSettings(
                 preset = preset,
                 modelAssetPath = modelPath,
                 scale = scale,
                 topazParams = params,
+                maxOutputResolution = resCap,
                 enableFaceRecovery = obj.optBoolean("enableFaceRecovery", preset.defaultFaceRecovery),
                 faceStrength = obj.optDouble("faceStrength", preset.defaultFaceStrength.toDouble()).toFloat().coerceIn(0f, 1f),
                 activeCustomPresetId = customId
@@ -59,6 +70,7 @@ class PresetRepository(context: Context) {
     fun saveVideoSettings(settings: VideoStudioSettings) {
         try {
             val obj = JSONObject().apply {
+                put("schemaVersion", CURRENT_SCHEMA_VERSION)
                 put("preset", settings.preset.name)
                 put("modelAssetPath", settings.modelAssetPath)
                 put("scale", settings.scale)
@@ -71,6 +83,7 @@ class PresetRepository(context: Context) {
                 put("codec", settings.codec.name)
                 put("bitrateTier", settings.bitrateTier.name)
                 put("thermalAutoPause", settings.thermalAutoPause)
+                put("trimDuration", settings.trimDuration.name)
                 put("activeCustomPresetId", settings.activeCustomPresetId ?: "")
             }
             prefs.edit().putString(KEY_VIDEO_SETTINGS, obj.toString()).apply()
@@ -82,8 +95,12 @@ class PresetRepository(context: Context) {
         val raw = prefs.getString(KEY_VIDEO_SETTINGS, null) ?: return VideoStudioSettings()
         return try {
             val obj = JSONObject(raw)
-            val preset = parsePreset(obj.optString("preset"), EnhancementPreset.PROTEUS)
-            val scale = obj.optInt("scale", preset.defaultScale).let { if (it == 1 || it == 2 || it == 4) it else 4 }
+            val schemaVersion = obj.optInt("schemaVersion", 1)
+            if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+                return VideoStudioSettings().also { saveVideoSettings(it) }
+            }
+            val preset = parsePreset(obj.optString("preset"), EnhancementPreset.THEIA)
+            val scale = obj.optInt("scale", 2).let { if (it == 1 || it == 2 || it == 4) it else 2 }
             val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", preset.modelAssetPath))
             val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: preset.defaultParams
             val codec = runCatching {
@@ -92,6 +109,9 @@ class PresetRepository(context: Context) {
             val tier = runCatching {
                 BitrateTier.valueOf(obj.optString("bitrateTier", BitrateTier.HIGH.name))
             }.getOrDefault(BitrateTier.HIGH)
+            val trim = runCatching {
+                VideoTrimDuration.valueOf(obj.optString("trimDuration", VideoTrimDuration.FIRST_3S.name))
+            }.getOrDefault(VideoTrimDuration.FIRST_3S)
             val customId = obj.optString("activeCustomPresetId").takeIf { it.isNotBlank() }
 
             VideoStudioSettings(
@@ -110,6 +130,7 @@ class PresetRepository(context: Context) {
                 codec = codec,
                 bitrateTier = tier,
                 thermalAutoPause = obj.optBoolean("thermalAutoPause", true),
+                trimDuration = trim,
                 activeCustomPresetId = customId
             )
         } catch (_: Exception) {
@@ -186,7 +207,7 @@ class PresetRepository(context: Context) {
         val id = if (preserveId && rawId.isNotEmpty()) rawId else UUID.randomUUID().toString().substring(0, 8)
 
         val scale = obj.optInt("scale", 4).let { if (it == 1 || it == 2 || it == 4) it else 4 }
-        val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", ModelAssets.MODEL_X4PLUS))
+        val modelPath = sanitizeModelPath(obj.optString("modelAssetPath", ModelAssets.MODEL_ANIME_V3))
         val params = obj.optJSONObject("topazParams")?.let { jsonToTopazParams(it) } ?: TopazParams()
         val codec = runCatching {
             VideoCodecOption.valueOf(obj.optString("codec", VideoCodecOption.H264.name))
@@ -243,8 +264,8 @@ class PresetRepository(context: Context) {
 
     private fun sanitizeModelPath(path: String): String {
         return when (path) {
-            ModelAssets.MODEL_ANIME_V3 -> ModelAssets.MODEL_ANIME_V3
-            else -> ModelAssets.MODEL_X4PLUS
+            ModelAssets.MODEL_X4PLUS -> ModelAssets.MODEL_X4PLUS
+            else -> ModelAssets.MODEL_ANIME_V3
         }
     }
 }

@@ -2,21 +2,23 @@
 #include <android/bitmap.h>
 #include <android/log.h>
 #include <atomic>
+#include <cstring>
 #include <jni.h>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "face_restore.h"
 #include "rife_interpolator.h"
 #include "topaz_polish.h"
 #include "upscaler.h"
-#include <cstring>
-#include <vector>
 
 #define TAG "TopazJNI"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace {
+std::mutex gUpscalerMutex;
 std::unique_ptr<topaz::Upscaler> gUpscaler;
 std::atomic<bool> gCancelFlag{false};
 
@@ -36,12 +38,14 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeInit(
     jstring modelBasePath
 ) {
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
-    const char* pathChars = env->GetStringUTFChars(modelBasePath, nullptr);
+    const char* pathChars = modelBasePath ? env->GetStringUTFChars(modelBasePath, nullptr) : nullptr;
     std::string path(pathChars ? pathChars : "");
     if (pathChars) {
         env->ReleaseStringUTFChars(modelBasePath, pathChars);
     }
 
+    gCancelFlag.store(false, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(gUpscalerMutex);
     if (!gUpscaler) {
         gUpscaler = std::make_unique<topaz::Upscaler>();
     }
@@ -53,6 +57,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeIsUsingVulkan(
     JNIEnv* /* env */,
     jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(gUpscalerMutex);
     return (gUpscaler && gUpscaler->isUsingVulkan()) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -69,6 +74,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeRelease(
     JNIEnv* /* env */,
     jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(gUpscalerMutex);
     if (gUpscaler) {
         gUpscaler->release();
         gUpscaler.reset();
@@ -90,6 +96,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
     jint scale,
     jobject progressCallback
 ) {
+    std::lock_guard<std::mutex> lock(gUpscalerMutex);
     if (scale > 1 && !gUpscaler) {
         LOGE("Upscaler not initialized");
         return -1;
@@ -130,18 +137,35 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
         return -1;
     }
 
-    jmethodID onProgressMethod = nullptr;
+    jmethodID onTileProgressMethod = nullptr;
+    jmethodID onLegacyProgressMethod = nullptr;
     if (progressCallback != nullptr) {
         jclass cbClass = env->GetObjectClass(progressCallback);
-        onProgressMethod = env->GetMethodID(cbClass, "onProgress", "(I)V");
+        onTileProgressMethod = env->GetMethodID(cbClass, "onProgress", "(III)V");
+        if (onTileProgressMethod == nullptr) {
+            env->ExceptionClear();
+            onLegacyProgressMethod = env->GetMethodID(cbClass, "onProgress", "(I)V");
+            if (onLegacyProgressMethod == nullptr) {
+                env->ExceptionClear();
+            }
+        }
         env->DeleteLocalRef(cbClass);
     }
 
     gCancelFlag.store(false, std::memory_order_relaxed);
 
-    auto progressCb = [&](int percent) {
-        if (progressCallback != nullptr && onProgressMethod != nullptr) {
-            env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
+    auto progressCb = [&](int percent, int completedTiles, int totalTiles) {
+        if (progressCallback == nullptr) return;
+        if (onTileProgressMethod != nullptr) {
+            env->CallVoidMethod(
+                progressCallback,
+                onTileProgressMethod,
+                static_cast<jint>(percent),
+                static_cast<jint>(completedTiles),
+                static_cast<jint>(totalTiles)
+            );
+        } else if (onLegacyProgressMethod != nullptr) {
+            env->CallVoidMethod(progressCallback, onLegacyProgressMethod, static_cast<jint>(percent));
         }
     };
 
@@ -169,9 +193,11 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
                 inH
             );
         }
-        progressCb(100);
+        progressCb(100, 1, 1);
         result = 0;
     } else {
+        const int tileSize = gUpscaler->recommendedTileSize();
+        const int pad = gUpscaler->recommendedPad();
         result = gUpscaler->upscaleScaledRgba(
             static_cast<const uint8_t*>(inPixels),
             inW,
@@ -179,8 +205,8 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleBitmap(
             static_cast<uint8_t*>(outPixels),
             safeScale,
             params,
-            256,
-            16,
+            tileSize,
+            pad,
             progressCb,
             gCancelFlag
         );
@@ -209,6 +235,7 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
     jint scale,
     jobject progressCallback
 ) {
+    std::lock_guard<std::mutex> lock(gUpscalerMutex);
     if (scale > 1 && !gUpscaler) {
         LOGE("Upscaler not initialized");
         return -1;
@@ -222,18 +249,35 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
         return -1;
     }
 
-    jmethodID onProgressMethod = nullptr;
+    jmethodID onTileProgressMethod = nullptr;
+    jmethodID onLegacyProgressMethod = nullptr;
     if (progressCallback != nullptr) {
         jclass cbClass = env->GetObjectClass(progressCallback);
-        onProgressMethod = env->GetMethodID(cbClass, "onProgress", "(I)V");
+        onTileProgressMethod = env->GetMethodID(cbClass, "onProgress", "(III)V");
+        if (onTileProgressMethod == nullptr) {
+            env->ExceptionClear();
+            onLegacyProgressMethod = env->GetMethodID(cbClass, "onProgress", "(I)V");
+            if (onLegacyProgressMethod == nullptr) {
+                env->ExceptionClear();
+            }
+        }
         env->DeleteLocalRef(cbClass);
     }
 
     gCancelFlag.store(false, std::memory_order_relaxed);
 
-    auto progressCb = [&](int percent) {
-        if (progressCallback != nullptr && onProgressMethod != nullptr) {
-            env->CallVoidMethod(progressCallback, onProgressMethod, static_cast<jint>(percent));
+    auto progressCb = [&](int percent, int completedTiles, int totalTiles) {
+        if (progressCallback == nullptr) return;
+        if (onTileProgressMethod != nullptr) {
+            env->CallVoidMethod(
+                progressCallback,
+                onTileProgressMethod,
+                static_cast<jint>(percent),
+                static_cast<jint>(completedTiles),
+                static_cast<jint>(totalTiles)
+            );
+        } else if (onLegacyProgressMethod != nullptr) {
+            env->CallVoidMethod(progressCallback, onLegacyProgressMethod, static_cast<jint>(percent));
         }
     };
 
@@ -262,9 +306,11 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
                 static_cast<int>(height)
             );
         }
-        progressCb(100);
+        progressCb(100, 1, 1);
         result = 0;
     } else {
+        const int tileSize = gUpscaler->recommendedTileSize();
+        const int pad = gUpscaler->recommendedPad();
         result = gUpscaler->upscaleScaledRgba(
             reinterpret_cast<const uint8_t*>(inBytes),
             static_cast<int>(width),
@@ -272,8 +318,8 @@ Java_com_topaz_enhancer_native_NativeUpscaler_nativeUpscaleRgba(
             reinterpret_cast<uint8_t*>(outBytes),
             safeScale,
             params,
-            256,
-            16,
+            tileSize,
+            pad,
             progressCb,
             gCancelFlag
         );

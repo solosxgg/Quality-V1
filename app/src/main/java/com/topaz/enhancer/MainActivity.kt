@@ -13,6 +13,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
@@ -40,12 +42,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -56,6 +56,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -74,6 +75,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -89,14 +91,20 @@ import com.topaz.enhancer.models.ModelManagerSheet
 import com.topaz.enhancer.ui.components.BeforeAfterSlider
 import com.topaz.enhancer.ui.components.ImportPresetJsonDialog
 import com.topaz.enhancer.ui.components.SaveCustomPresetDialog
+import com.topaz.enhancer.ui.components.StudioCard
+import com.topaz.enhancer.ui.components.StudioPillBadge
+import com.topaz.enhancer.ui.components.StudioProcessingCard
 import com.topaz.enhancer.ui.components.TopazPresetControlsCard
 import com.topaz.enhancer.ui.components.TopazStudioParametersCard
 import com.topaz.enhancer.ui.components.VideoFramePreviewDialog
+import com.topaz.enhancer.ui.components.formatEtaRemaining
+import com.topaz.enhancer.ui.theme.TopazColors
 import com.topaz.enhancer.ui.theme.TopazEnhancerTheme
 import com.topaz.enhancer.video.ResolvedEncoderPlan
 import java.io.File
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -210,60 +218,88 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
     }
 
     Scaffold(
+        containerColor = TopazColors.ObsidianBg,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.AutoFixHigh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Topaz AI Enhancer",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                },
-                actions = {
-                    TextButton(onClick = viewModel::openModelsSheet) {
-                        Icon(
-                            imageVector = Icons.Default.Memory,
-                            contentDescription = "Manage AI Models"
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Models")
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+            Column {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.AutoFixHigh,
+                                contentDescription = null,
+                                tint = TopazColors.CyanAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Topaz AI Studio",
+                                fontWeight = FontWeight.Bold,
+                                color = TopazColors.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StudioPillBadge(
+                                text = "PRO",
+                                accentColor = TopazColors.IndigoSoft
+                            )
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = viewModel::openModelsSheet) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = "Manage AI Models",
+                                tint = TopazColors.CyanAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Models", color = TopazColors.TextPrimary)
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = TopazColors.ObsidianBg
+                    )
                 )
-            )
+                HorizontalDivider(color = TopazColors.CardBorder)
+            }
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Image, contentDescription = "Photo") },
-                    label = { Text("Photo") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Movie, contentDescription = "Video") },
-                    label = { Text("Video") }
-                )
+            Column {
+                HorizontalDivider(color = TopazColors.CardBorder)
+                NavigationBar(
+                    containerColor = TopazColors.CardSurface
+                ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = TopazColors.CyanAccent,
+                        selectedTextColor = TopazColors.CyanAccent,
+                        indicatorColor = TopazColors.CyanAccent.copy(alpha = 0.14f),
+                        unselectedIconColor = TopazColors.TextMuted,
+                        unselectedTextColor = TopazColors.TextMuted
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        colors = navColors,
+                        icon = { Icon(Icons.Default.Image, contentDescription = "Photo") },
+                        label = { Text("Photo") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        colors = navColors,
+                        icon = { Icon(Icons.Default.Movie, contentDescription = "Video") },
+                        label = { Text("Video") }
+                    )
+                }
             }
         }
     ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(TopazColors.ObsidianBg)
                 .padding(padding)
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             if (selectedTab == 0) {
                 PhotoTab(
@@ -272,6 +308,8 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                     customPresets = customPresets,
                     autopilotBadge = photoAutopilotBadge,
                     isGfpganInstalled = isGfpganInstalled,
+                    onSelectModel = viewModel::setPhotoModel,
+                    onSelectMaxResolutionCap = viewModel::setPhotoMaxResolution,
                     onSelectPreset = viewModel::selectPhotoPreset,
                     onSelectCustomPreset = viewModel::selectPhotoCustomPreset,
                     onDeleteCustomPreset = viewModel::deleteCustomPreset,
@@ -316,6 +354,8 @@ fun TopazEnhancerApp(viewModel: EnhancerViewModel = viewModel()) {
                     isHevcSupported = isHevcSupported,
                     hevcFallbackNotice = hevcFallbackNotice,
                     isGfpganInstalled = isGfpganInstalled,
+                    onSelectModel = viewModel::setVideoModel,
+                    onSelectTrimDuration = viewModel::setVideoTrimDuration,
                     onSelectPreset = viewModel::selectVideoPreset,
                     onSelectCustomPreset = viewModel::selectVideoCustomPreset,
                     onDeleteCustomPreset = viewModel::deleteCustomPreset,
@@ -461,6 +501,8 @@ private fun PhotoTab(
     customPresets: List<CustomPreset>,
     autopilotBadge: String?,
     isGfpganInstalled: Boolean,
+    onSelectModel: (String) -> Unit,
+    onSelectMaxResolutionCap: (PhotoResolutionCap) -> Unit,
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectCustomPreset: (CustomPreset) -> Unit,
     onDeleteCustomPreset: (String) -> Unit,
@@ -498,6 +540,9 @@ private fun PhotoTab(
                     activeCustomPresetId = settings.activeCustomPresetId,
                     autopilotBadge = autopilotBadge,
                     copyActionLabel = "Copy Settings to Video",
+                    maxResolutionCap = settings.maxOutputResolution,
+                    onSelectModel = onSelectModel,
+                    onSelectMaxResolutionCap = onSelectMaxResolutionCap,
                     onSelectPreset = onSelectPreset,
                     onSelectCustomPreset = onSelectCustomPreset,
                     onDeleteCustomPreset = onDeleteCustomPreset,
@@ -518,121 +563,125 @@ private fun PhotoTab(
                     onCopyJsonToClipboard = onCopyJsonToClipboard
                 )
 
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Face Recovery (GFPGAN)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (isGfpganInstalled) {
-                                        if (settings.enableFaceRecovery) {
-                                            "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
-                                        } else {
-                                            "Offline AI face restoration with feathered blending"
-                                        }
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Face Recovery (GFPGAN)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TopazColors.TextPrimary
+                            )
+                            Text(
+                                text = if (isGfpganInstalled) {
+                                    if (settings.enableFaceRecovery) {
+                                        "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
                                     } else {
-                                        "Requires GFPGAN v1.4 model (~324 MB)"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isGfpganInstalled) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
+                                        "Offline AI face restoration with feathered blending"
                                     }
-                                )
-                            }
-                            Switch(
-                                checked = settings.enableFaceRecovery,
-                                onCheckedChange = onEnableFaceRecoveryChange
+                                } else {
+                                    "Requires GFPGAN v1.4 model (~324 MB)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isGfpganInstalled) TopazColors.TextMuted else TopazColors.CyanAccent
                             )
                         }
+                        Switch(
+                            checked = settings.enableFaceRecovery,
+                            onCheckedChange = onEnableFaceRecoveryChange
+                        )
+                    }
 
-                        if (settings.enableFaceRecovery && !isGfpganInstalled) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = onOpenModelsSheet,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Download GFPGAN Model in Models")
-                            }
+                    if (settings.enableFaceRecovery && !isGfpganInstalled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenModelsSheet,
+                            border = BorderStroke(1.dp, TopazColors.CardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download GFPGAN Model in Models")
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = "Offline AI Photo Upscaler",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Tiled NCNN-Vulkan inference + GFPGAN face recovery + Topaz Studio DSP engine. Zero cloud uploads.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Button(
-                    onClick = onPickPhoto,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Pick Photo to Enhance")
+                StudioCard(containerColor = TopazColors.CardElevated) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Offline AI Photo Studio",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TopazColors.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Cached Vulkan FP16 + Smart ${settings.maxOutputResolution.shortLabel} Cap + Topaz DSP",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TopazColors.TextMuted
+                            )
+                        }
+                        StudioPillBadge(
+                            text = "${settings.scale}x ${ModelAssets.shortNameFor(settings.modelAssetPath)}",
+                            accentColor = TopazColors.CyanAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onPickPhoto,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TopazColors.CyanAccent,
+                            contentColor = TopazColors.ObsidianBg
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Pick Photo to Enhance", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
         is EnhancerUiState.Processing -> {
-            Column(
+            Box(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "${uiState.stageLabel} (${uiState.progress}%)",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = if (uiState.isVulkan) "Backend: Vulkan GPU (FP16)" else "Backend: CPU Fallback",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = String.format(Locale.US, "Elapsed: %.1fs", uiState.elapsedMs / 1000f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                LinearProgressIndicator(
-                    progress = { uiState.progress / 100f },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-                OutlinedButton(onClick = onCancel) {
-                    Icon(Icons.Default.Close, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cancel")
+                val speedText = if (uiState.secPerTile > 0f) {
+                    String.format(Locale.US, "%.2fs/tile", uiState.secPerTile)
+                } else {
+                    "—/tile"
                 }
+                StudioProcessingCard(
+                    title = "Enhancing Photo",
+                    stageLabel = uiState.stageLabel,
+                    progressFraction = uiState.progress / 100f,
+                    elapsedMs = uiState.elapsedMs,
+                    etaMs = uiState.etaMs,
+                    speedText = speedText,
+                    outputInfoLabel = uiState.outputInfoLabel.ifBlank {
+                        if (uiState.isVulkan) "Vulkan FP16" else "CPU"
+                    },
+                    isVulkan = uiState.isVulkan,
+                    previewThumbnail = uiState.previewThumbnail,
+                    onCancel = onCancel
+                )
             }
         }
 
         is EnhancerUiState.Result -> {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 val afterTag = if (uiState.facesRestored > 0) {
                     "AFTER (${uiState.scaleUsed}x + ${uiState.facesRestored}F)"
                 } else {
@@ -645,81 +694,104 @@ private fun PhotoTab(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
                 )
-                uiState.autopilotBadge?.let { badge ->
-                    Spacer(modifier = Modifier.height(8.dp))
+
+                StudioCard {
+                    uiState.autopilotBadge?.let { badge ->
+                        StudioPillBadge(text = badge, accentColor = TopazColors.CyanAccent)
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    uiState.resolutionNote?.let { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TopazColors.IndigoSoft
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    val faceSuffix = if (uiState.facesRestored > 0) {
+                        " • ${uiState.facesRestored} face(s) restored"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        text = String.format(
+                            Locale.US,
+                            "%dx%d → %dx%d • %.1fs (%s)%s",
+                            uiState.beforeBitmap.width,
+                            uiState.beforeBitmap.height,
+                            uiState.afterBitmap.width,
+                            uiState.afterBitmap.height,
+                            uiState.elapsedMs / 1000f,
+                            if (uiState.isVulkan) "Vulkan GPU" else "CPU",
+                            faceSuffix
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TopazColors.TextMuted
                     )
+                    uiState.savedMessage?.let { msg ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TopazColors.EmeraldOk,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                val faceSuffix = if (uiState.facesRestored > 0) {
-                    " • ${uiState.facesRestored} face(s) restored"
-                } else {
-                    ""
-                }
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "%dx%d → %dx%d • %.1fs (%s)%s",
-                        uiState.beforeBitmap.width,
-                        uiState.beforeBitmap.height,
-                        uiState.afterBitmap.width,
-                        uiState.afterBitmap.height,
-                        uiState.elapsedMs / 1000f,
-                        if (uiState.isVulkan) "Vulkan GPU" else "CPU",
-                        faceSuffix
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                uiState.savedMessage?.let { msg ->
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
                         onClick = onReset,
+                        border = BorderStroke(1.dp, TopazColors.CardBorder),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("New Photo")
                     }
                     Button(
                         onClick = onSave,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TopazColors.CyanAccent,
+                            contentColor = TopazColors.ObsidianBg
+                        ),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save to Gallery")
+                        Text("Save to Gallery", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
         is EnhancerUiState.Error -> {
-            Column(
+            Box(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = uiState.message,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = onReset) {
-                    Text("Back")
+                StudioCard(borderColor = TopazColors.ErrorRed.copy(alpha = 0.5f)) {
+                    Text(
+                        text = "Enhancement Error",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TopazColors.ErrorRed
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = uiState.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TopazColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Button(
+                        onClick = onReset,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Back to Studio")
+                    }
                 }
             }
         }
@@ -741,6 +813,8 @@ private fun VideoTab(
     isHevcSupported: Boolean,
     hevcFallbackNotice: String?,
     isGfpganInstalled: Boolean,
+    onSelectModel: (String) -> Unit,
+    onSelectTrimDuration: (VideoTrimDuration) -> Unit,
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectCustomPreset: (CustomPreset) -> Unit,
     onDeleteCustomPreset: (String) -> Unit,
@@ -800,6 +874,7 @@ private fun VideoTab(
             autopilotBadge = autopilotBadge,
             isAutopilotRunning = isAutopilotRunning,
             copyActionLabel = "Copy Settings to Photo",
+            onSelectModel = onSelectModel,
             onSelectPreset = onSelectPreset,
             onSelectCustomPreset = onSelectCustomPreset,
             onDeleteCustomPreset = onDeleteCustomPreset,
@@ -809,6 +884,55 @@ private fun VideoTab(
             onOpenImportPresetDialog = onOpenImportPresetDialog,
             onCopySettingsToOtherTab = onCopySettingsToPhoto
         )
+
+        // Video Quick-Test Trim Card
+        StudioCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Test Duration",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TopazColors.TextPrimary
+                    )
+                    Text(
+                        text = "Verify GPU speed & quality in seconds before rendering the full clip",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TopazColors.TextMuted
+                    )
+                }
+                if (settings.trimDuration != VideoTrimDuration.FULL) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StudioPillBadge(
+                        text = settings.trimDuration.shortLabel,
+                        accentColor = TopazColors.CyanAccent
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VideoTrimDuration.entries.forEach { trim ->
+                    FilterChip(
+                        selected = settings.trimDuration == trim,
+                        onClick = { onSelectTrimDuration(trim) },
+                        label = {
+                            Text(
+                                text = trim.displayName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
 
         TopazStudioParametersCard(
             params = settings.topazParams,
@@ -825,222 +949,199 @@ private fun VideoTab(
         )
 
         // Smooth Motion (RIFE) Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = "Smooth Motion (RIFE)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
+        StudioCard {
+            Text(
+                text = "Smooth Motion (RIFE)",
+                style = MaterialTheme.typography.titleSmall,
+                color = TopazColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !settings.enableRife,
+                    onClick = { onEnableRifeChange(false) },
+                    label = { Text("Off (Original FPS)", maxLines = 1) },
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = !settings.enableRife,
-                        onClick = { onEnableRifeChange(false) },
-                        label = { Text("Off (Original FPS)", maxLines = 1) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = settings.enableRife,
-                        onClick = { onEnableRifeChange(true) },
-                        label = { Text("2x FPS / Smooth 60fps", maxLines = 1) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Scene-Cut Guard (${(settings.rifeSceneCutSensitivity * 100f).roundToInt()}%)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Skips RIFE on hard cuts to avoid morphing artifacts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = settings.sceneCutGuard,
-                        onCheckedChange = { onSceneCutGuardChange(it) },
-                        enabled = settings.enableRife
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                val modeSummary = when {
-                    settings.scale == 1 && settings.enableRife -> "Mode: Smooth 60fps Only (1x • skips Real-ESRGAN for fast RIFE + Studio DSP)"
-                    settings.scale > 1 && settings.enableRife -> "Mode: Upscale (${settings.scale}x) + Smooth 60fps (RIFE at 1x first, then Real-ESRGAN)"
-                    settings.scale == 1 && !settings.enableRife -> "Mode: 1x Topaz Studio DSP Only (enable Smooth Motion for 60fps)"
-                    else -> "Mode: Upscale Only (${settings.scale}x)"
-                }
-                Text(
-                    text = modeSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                FilterChip(
+                    selected = settings.enableRife,
+                    onClick = { onEnableRifeChange(true) },
+                    label = { Text("2x FPS / Smooth 60fps", maxLines = 1) },
+                    modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Scene-Cut Guard (${(settings.rifeSceneCutSensitivity * 100f).roundToInt()}%)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TopazColors.TextPrimary
+                    )
+                    Text(
+                        text = "Skips RIFE on hard cuts to avoid morphing artifacts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TopazColors.TextMuted
+                    )
+                }
+                Switch(
+                    checked = settings.sceneCutGuard,
+                    onCheckedChange = { onSceneCutGuardChange(it) },
+                    enabled = settings.enableRife
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            val modeSummary = when {
+                settings.scale == 1 && settings.enableRife -> "Mode: Smooth 60fps Only (1x • skips AI upscale for fast RIFE + Studio DSP)"
+                settings.scale > 1 && settings.enableRife -> "Mode: Upscale (${settings.scale}x) + Smooth 60fps (RIFE at 1x first, then AI)"
+                settings.scale == 1 && !settings.enableRife -> "Mode: 1x Topaz Studio DSP Only (enable Smooth Motion for 60fps)"
+                else -> "Mode: Upscale Only (${settings.scale}x • ${ModelAssets.shortNameFor(settings.modelAssetPath)})"
+            }
+            Text(
+                text = modeSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.CyanAccent
+            )
         }
 
         // Pro Export Settings Card (Codec & Bitrate Tiers)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = "Pro Export Settings",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Video Codec",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    VideoCodecOption.entries.forEach { codec ->
-                        FilterChip(
-                            selected = settings.codec == codec,
-                            onClick = { onSelectCodec(codec) },
-                            label = { Text(codec.displayName, maxLines = 1) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                if (hevcFallbackNotice != null) {
-                    Text(
-                        text = hevcFallbackNotice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else if (!isHevcSupported) {
-                    Text(
-                        text = "Device check: hardware HEVC encoder unavailable — H.264 will be used",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        StudioCard {
+            Text(
+                text = "Pro Export Settings",
+                style = MaterialTheme.typography.titleSmall,
+                color = TopazColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Video Codec",
+                style = MaterialTheme.typography.labelMedium,
+                color = TopazColors.TextMuted
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VideoCodecOption.entries.forEach { codec ->
+                    FilterChip(
+                        selected = settings.codec == codec,
+                        onClick = { onSelectCodec(codec) },
+                        label = { Text(codec.displayName, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
                     )
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (hevcFallbackNotice != null) {
                 Text(
-                    text = "Bitrate Tier",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BitrateTier.entries.forEach { tier ->
-                        FilterChip(
-                            selected = settings.bitrateTier == tier,
-                            onClick = { onSelectBitrateTier(tier) },
-                            label = { Text(tier.displayName, maxLines = 1) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                Text(
-                    text = settings.bitrateTier.description,
+                    text = hevcFallbackNotice,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TopazColors.ErrorRed
+                )
+            } else if (!isHevcSupported) {
+                Text(
+                    text = "Device check: hardware HEVC encoder unavailable — H.264 will be used",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TopazColors.TextMuted
                 )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Bitrate Tier",
+                style = MaterialTheme.typography.labelMedium,
+                color = TopazColors.TextMuted
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BitrateTier.entries.forEach { tier ->
+                    FilterChip(
+                        selected = settings.bitrateTier == tier,
+                        onClick = { onSelectBitrateTier(tier) },
+                        label = { Text(tier.displayName, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Text(
+                text = settings.bitrateTier.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.TextMuted
+            )
         }
 
         // Video Face Recovery (GFPGAN) Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Video Face Recovery (GFPGAN)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (isGfpganInstalled) {
-                                if (settings.enableFaceRecovery) {
-                                    "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
-                                } else {
-                                    "Slower per frame — best for short portrait clips."
-                                }
+        StudioCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Video Face Recovery (GFPGAN)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TopazColors.TextPrimary
+                    )
+                    Text(
+                        text = if (isGfpganInstalled) {
+                            if (settings.enableFaceRecovery) {
+                                "Active (${(settings.faceStrength * 100).roundToInt()}%) • Tune strength in Studio Parameters"
                             } else {
-                                "Requires GFPGAN v1.4 model (~324 MB) • Slower per frame"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isGfpganInstalled) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.primary
+                                "Slower per frame — best for short portrait clips."
                             }
-                        )
-                    }
-                    Switch(
-                        checked = settings.enableFaceRecovery,
-                        onCheckedChange = onEnableVideoFaceRecoveryChange
+                        } else {
+                            "Requires GFPGAN v1.4 model (~324 MB) • Slower per frame"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isGfpganInstalled) TopazColors.TextMuted else TopazColors.CyanAccent
                     )
                 }
+                Switch(
+                    checked = settings.enableFaceRecovery,
+                    onCheckedChange = onEnableVideoFaceRecoveryChange
+                )
+            }
 
-                if (settings.enableFaceRecovery && !isGfpganInstalled) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = onOpenModelsSheet,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Download GFPGAN Model in Models")
-                    }
+            if (settings.enableFaceRecovery && !isGfpganInstalled) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onOpenModelsSheet,
+                    border = BorderStroke(1.dp, TopazColors.CardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Download GFPGAN Model in Models")
                 }
             }
         }
 
         // Thermal Cool-Down Guard Toggle Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
+        StudioCard {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Thermal Auto-Pause",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TopazColors.TextPrimary
                     )
                     Text(
                         text = "Pauses between frames at ≥44.0°C or severe thermal load and auto-resumes when cool",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = TopazColors.TextMuted
                     )
                 }
                 Switch(
@@ -1057,14 +1158,19 @@ private fun VideoTab(
         ) {
             Button(
                 onClick = onPickVideo,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TopazColors.CyanAccent,
+                    contentColor = TopazColors.ObsidianBg
+                ),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.VideoLibrary, contentDescription = null)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (selectedVideoUri == null) "Pick Video" else "Change Video", maxLines = 1)
+                Text(if (selectedVideoUri == null) "Pick Video" else "Change Video", maxLines = 1, fontWeight = FontWeight.Bold)
             }
             OutlinedButton(
                 onClick = onPickMultipleVideos,
+                border = BorderStroke(1.dp, TopazColors.CardBorder),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null)
@@ -1082,76 +1188,100 @@ private fun VideoTab(
             val inFpsInt = metadata.fps.roundToInt().coerceAtLeast(1)
             val outFps = if (settings.enableRife) metadata.fps * 2f else metadata.fps
             val outFpsInt = outFps.roundToInt().coerceAtLeast(1)
-            val projectedOutFrames = if (settings.enableRife) max(1, metadata.estimatedFrames * 2 - 1) else metadata.estimatedFrames
+
+            val trimMs = settings.trimDuration.maxDurationUs?.let { it / 1000L }
+            val trimActive = trimMs != null && trimMs > 0L && (metadata.durationMs <= 0L || trimMs < metadata.durationMs)
+            val effectiveDurationMs = if (trimActive) trimMs!! else metadata.durationMs
+            val effectiveInputFrames = if (trimActive) {
+                max(1, ((effectiveDurationMs / 1000.0) * metadata.fps).roundToInt())
+            } else {
+                metadata.estimatedFrames
+            }
+            val projectedOutFrames = if (settings.enableRife) max(1, effectiveInputFrames * 2 - 1) else effectiveInputFrames
             val codecLabel = projectedPlan?.effectiveCodec?.shortLabel ?: settings.codec.shortLabel
             val bitrateMbps = (projectedPlan?.bitrateBps ?: 0) / 1_000_000f
             val estSizeMb = (projectedPlan?.estimatedSizeBytes ?: 0L) / (1024f * 1024f)
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            StudioCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = selectedVideoName?.let { "Projected Output • $it" } ?: "Projected Output",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$inResLabel • ${inFpsInt}fps → $outResLabel • ${outFpsInt}fps • $codecLabel",
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
+                        color = TopazColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    val summaryLine = if (projectedPlan != null) {
-                        String.format(
-                            Locale.US,
-                            "%dx%d → %dx%d • %.1fs • %d frames • %.1f Mbps • ~%.1f MB",
-                            metadata.width,
-                            metadata.height,
-                            outW,
-                            outH,
-                            metadata.durationMs / 1000f,
-                            projectedOutFrames,
-                            bitrateMbps,
-                            estSizeMb
-                        )
-                    } else {
-                        String.format(
-                            Locale.US,
-                            "%dx%d → %dx%d • %.1fs • ~%d output frames",
-                            metadata.width,
-                            metadata.height,
-                            outW,
-                            outH,
-                            metadata.durationMs / 1000f,
-                            projectedOutFrames
+                    if (trimActive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StudioPillBadge(
+                            text = settings.trimDuration.shortLabel,
+                            accentColor = TopazColors.CyanAccent
                         )
                     }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "$inResLabel • ${inFpsInt}fps → $outResLabel • ${outFpsInt}fps • $codecLabel",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TopazColors.CyanAccent,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                val durationLabel = if (trimActive) {
+                    String.format(Locale.US, "%.1fs (trimmed from %.1fs)", effectiveDurationMs / 1000f, metadata.durationMs / 1000f)
+                } else {
+                    String.format(Locale.US, "%.1fs", effectiveDurationMs / 1000f)
+                }
+                val summaryLine = if (projectedPlan != null) {
+                    String.format(
+                        Locale.US,
+                        "%dx%d → %dx%d • %s • %d frames • %.1f Mbps • ~%.1f MB",
+                        metadata.width,
+                        metadata.height,
+                        outW,
+                        outH,
+                        durationLabel,
+                        projectedOutFrames,
+                        bitrateMbps,
+                        estSizeMb
+                    )
+                } else {
+                    String.format(
+                        Locale.US,
+                        "%dx%d → %dx%d • %s • ~%d output frames",
+                        metadata.width,
+                        metadata.height,
+                        outW,
+                        outH,
+                        durationLabel,
+                        projectedOutFrames
+                    )
+                }
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TopazColors.TextMuted
+                )
+                projectedPlan?.downscaleNotice?.let { notice ->
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = summaryLine,
+                        text = notice,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = TopazColors.ErrorRed
                     )
-                    projectedPlan?.downscaleNotice?.let { notice ->
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    if (settings.enableRife && metadata.fps >= 55f) {
-                        Text(
-                            text = "Source is already ~${inFpsInt}fps — 2x FPS will output ~${outFpsInt}fps slow-mo/high-FPS",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
+                }
+                if (settings.enableRife && metadata.fps >= 55f) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Source is already ~${inFpsInt}fps — 2x FPS will output ~${outFpsInt}fps slow-mo/high-FPS",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TopazColors.AmberWarn
+                    )
                 }
             }
         }
@@ -1165,6 +1295,7 @@ private fun VideoTab(
                 OutlinedButton(
                     onClick = onPreviewOneFrame,
                     enabled = !isProcessing,
+                    border = BorderStroke(1.dp, TopazColors.CardBorder),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1173,6 +1304,7 @@ private fun VideoTab(
                 }
                 OutlinedButton(
                     onClick = onAddSelectedToQueue,
+                    border = BorderStroke(1.dp, TopazColors.CardBorder),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1183,11 +1315,22 @@ private fun VideoTab(
             if (!isProcessing && pendingCount == 0) {
                 Button(
                     onClick = onStartEnhance,
-                    modifier = Modifier.fillMaxWidth()
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TopazColors.IndigoAccent,
+                        contentColor = TopazColors.TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
                     Icon(Icons.Default.AutoFixHigh, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Enhance Video Offline", maxLines = 1)
+                    val renderLabel = if (settings.trimDuration == VideoTrimDuration.FULL) {
+                        "Enhance Video Offline"
+                    } else {
+                        "Render ${settings.trimDuration.shortLabel} Offline"
+                    }
+                    Text(renderLabel, maxLines = 1, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1195,11 +1338,17 @@ private fun VideoTab(
         if (!isProcessing && pendingCount > 0) {
             Button(
                 onClick = onStartQueue,
-                modifier = Modifier.fillMaxWidth()
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TopazColors.IndigoAccent,
+                    contentColor = TopazColors.TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Start Queue ($pendingCount pending)")
+                Text("Start Queue ($pendingCount pending)", fontWeight = FontWeight.Bold)
             }
         }
 
@@ -1207,18 +1356,22 @@ private fun VideoTab(
         when (videoState) {
             is VideoUpscaleState.Idle -> Unit
             is VideoUpscaleState.Cancelled -> {
-                Text(
-                    text = videoState.message,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                StudioCard {
+                    Text(
+                        text = videoState.message,
+                        color = TopazColors.TextMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
             is VideoUpscaleState.Error -> {
-                Text(
-                    text = videoState.message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                StudioCard(borderColor = TopazColors.ErrorRed.copy(alpha = 0.5f)) {
+                    Text(
+                        text = videoState.message,
+                        color = TopazColors.ErrorRed,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
             is VideoUpscaleState.Processing -> {
                 VideoProgressCard(
@@ -1228,87 +1381,102 @@ private fun VideoTab(
                 )
             }
             is VideoUpscaleState.Completed -> {
-                val resInfo = if (videoState.outputWidth > 0 && videoState.outputHeight > 0) {
-                    val resTag = formatResolutionLabel(videoState.outputWidth, videoState.outputHeight)
-                    " • $resTag (${videoState.outputWidth}x${videoState.outputHeight}) • ${videoState.outputFps.roundToInt()}fps • ${videoState.outputCodecLabel}"
-                } else {
-                    ""
-                }
-                val sceneCutInfo = if (videoState.rifeEnabled) {
-                    " • ${videoState.sceneCutsSkipped} scene cuts skipped"
-                } else {
-                    ""
-                }
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "Completed %d frames in %.1fs%s%s",
-                        videoState.totalFrames,
-                        videoState.elapsedMs / 1000f,
-                        resInfo,
-                        sceneCutInfo
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                videoState.statusNote?.let { note ->
+                StudioCard(borderColor = TopazColors.EmeraldOk.copy(alpha = 0.45f)) {
+                    val resInfo = if (videoState.outputWidth > 0 && videoState.outputHeight > 0) {
+                        val resTag = formatResolutionLabel(videoState.outputWidth, videoState.outputHeight)
+                        " • $resTag (${videoState.outputWidth}x${videoState.outputHeight}) • ${videoState.outputFps.roundToInt()}fps • ${videoState.outputCodecLabel}"
+                    } else {
+                        ""
+                    }
+                    val sceneCutInfo = if (videoState.rifeEnabled) {
+                        " • ${videoState.sceneCutsSkipped} scene cuts skipped"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
+                        text = String.format(
+                            Locale.US,
+                            "Completed %d frames in %.1fs%s%s",
+                            videoState.totalFrames,
+                            videoState.elapsedMs / 1000f,
+                            resInfo,
+                            sceneCutInfo
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TopazColors.EmeraldOk
                     )
-                }
 
-                if (File(videoState.outputPath).exists()) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoURI(Uri.fromFile(File(videoState.outputPath)))
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    start()
+                    videoState.statusNote?.let { note ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TopazColors.AmberWarn
+                        )
+                    }
+
+                    if (File(videoState.outputPath).exists()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(Uri.fromFile(File(videoState.outputPath)))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
                                 }
-                            }
-                        },
-                        update = { view ->
-                            val targetUri = Uri.fromFile(File(videoState.outputPath))
-                            if (view.tag != targetUri.toString()) {
-                                view.tag = targetUri.toString()
-                                view.setVideoURI(targetUri)
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(240.dp)
-                    )
-                }
+                            },
+                            update = { view ->
+                                val targetUri = Uri.fromFile(File(videoState.outputPath))
+                                if (view.tag != targetUri.toString()) {
+                                    view.tag = targetUri.toString()
+                                    view.setVideoURI(targetUri)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
 
-                videoState.savedMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                    videoState.savedMessage?.let { msg ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TopazColors.EmeraldOk,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
-                Button(
-                    onClick = onSave,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save Video to Gallery")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onSave,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TopazColors.CyanAccent,
+                            contentColor = TopazColors.ObsidianBg
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Save Video to Gallery", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
         // Sequential Batch Queue Cards
         if (videoQueue.isNotEmpty()) {
-            HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+            HorizontalDivider(
+                modifier = Modifier.padding(top = 4.dp),
+                color = TopazColors.CardBorder
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1317,7 +1485,7 @@ private fun VideoTab(
                 Text(
                     text = "Video Queue (${videoQueue.size})",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    color = TopazColors.TextPrimary
                 )
                 if (hasFinishedItems) {
                     TextButton(onClick = onClearCompletedQueue) {
@@ -1347,155 +1515,150 @@ private fun VideoQueueItemCard(
     onSave: () -> Unit,
     onPreview: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+    StudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.fileName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val rifeTag = if (item.enableRife) " • 2x FPS" else ""
-                    val faceTag = if (item.enableFaceRecovery) " • GFPGAN" else ""
-                    val codecTag = item.outputCodecLabel ?: item.codec.shortLabel
-                    Text(
-                        text = "${item.scale}x • ${item.presetName} • $codecTag (${item.bitrateTier.displayName})$rifeTag$faceTag",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.fileName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TopazColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val rifeTag = if (item.enableRife) " • 2x FPS" else ""
+                val faceTag = if (item.enableFaceRecovery) " • GFPGAN" else ""
+                val trimTag = if (item.maxDurationUs != null) " • ${item.trimLabel}" else ""
+                val codecTag = item.outputCodecLabel ?: item.codec.shortLabel
+                Text(
+                    text = "${item.scale}x • ${item.presetName} • $codecTag (${item.bitrateTier.displayName})$rifeTag$faceTag$trimTag",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TopazColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            AssistChip(
+                onClick = {},
+                enabled = false,
+                label = { Text(item.status.label, maxLines = 1) }
+            )
+        }
+
+        if (item.status == VideoJobStatus.RUNNING || item.status == VideoJobStatus.PAUSED_THERMAL) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val pct = (item.overallFraction * 100f).toInt().coerceIn(0, 100)
+            val statusText = if (item.status == VideoJobStatus.PAUSED_THERMAL) {
+                val tempStr = item.batteryTempC?.let { String.format(Locale.US, " (%.1f°C)", it) } ?: ""
+                "Cooling down device...$tempStr • $pct%"
+            } else {
+                "Frame ${item.currentFrame}/${item.totalFrames.coerceAtLeast(1)} • $pct% • ${formatEtaRemaining(item.etaMs)}"
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (item.status == VideoJobStatus.PAUSED_THERMAL) TopazColors.AmberWarn else TopazColors.CyanAccent
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { item.overallFraction.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        item.statusNote?.let { note ->
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.AmberWarn
+            )
+        }
+
+        item.errorMessage?.let { err ->
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.ErrorRed
+            )
+        }
+
+        item.savedMessage?.let { savedMsg ->
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = savedMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.EmeraldOk
+            )
+        }
+
+        if (item.status == VideoJobStatus.COMPLETED && item.outputWidth > 0 && item.outputHeight > 0) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "Output: %dx%d • %.0ffps • %d frames • %.1fs",
+                    item.outputWidth,
+                    item.outputHeight,
+                    item.outputFps,
+                    item.totalFrames,
+                    item.elapsedMs / 1000f
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = TopazColors.TextMuted
+            )
+        }
+
+        // Action row per status
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when (item.status) {
+                VideoJobStatus.PENDING -> {
+                    IconButton(onClick = onRemove) {
+                        Icon(Icons.Default.Delete, contentDescription = "Remove from queue")
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                AssistChip(
-                    onClick = {},
-                    enabled = false,
-                    label = { Text(item.status.label, maxLines = 1) }
-                )
-            }
-
-            if (item.status == VideoJobStatus.RUNNING || item.status == VideoJobStatus.PAUSED_THERMAL) {
-                val pct = (item.overallFraction * 100f).toInt().coerceIn(0, 100)
-                val statusText = if (item.status == VideoJobStatus.PAUSED_THERMAL) {
-                    val tempStr = item.batteryTempC?.let { String.format(Locale.US, " (%.1f°C)", it) } ?: ""
-                    "Cooling down device...$tempStr • $pct%"
-                } else {
-                    "Frame ${item.currentFrame}/${item.totalFrames.coerceAtLeast(1)} • $pct%"
-                }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (item.status == VideoJobStatus.PAUSED_THERMAL) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
-                )
-                LinearProgressIndicator(
-                    progress = { item.overallFraction.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            item.statusNote?.let { note ->
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            }
-
-            item.errorMessage?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            item.savedMessage?.let { savedMsg ->
-                Text(
-                    text = savedMsg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            if (item.status == VideoJobStatus.COMPLETED && item.outputWidth > 0 && item.outputHeight > 0) {
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "Output: %dx%d • %.0ffps • %d frames • %.1fs",
-                        item.outputWidth,
-                        item.outputHeight,
-                        item.outputFps,
-                        item.totalFrames,
-                        item.elapsedMs / 1000f
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // Action row per status
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                when (item.status) {
-                    VideoJobStatus.PENDING -> {
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove from queue")
-                        }
-                    }
-                    VideoJobStatus.COMPLETED -> {
-                        val outPath = item.outputPath
-                        val hasOutFile = !outPath.isNullOrBlank() && File(outPath).exists()
-                        val hasPlayable = !item.savedGalleryUri.isNullOrBlank() || hasOutFile
-                        if (hasPlayable) {
-                            TextButton(onClick = onPreview) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Preview")
-                            }
-                        }
-                        if (hasOutFile) {
-                            TextButton(onClick = onSave) {
-                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (item.savedGalleryUri != null) "Saved" else "Save")
-                            }
-                        }
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove item")
-                        }
-                    }
-                    VideoJobStatus.FAILED, VideoJobStatus.CANCELLED -> {
-                        TextButton(onClick = onRetry) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                VideoJobStatus.COMPLETED -> {
+                    val outPath = item.outputPath
+                    val hasOutFile = !outPath.isNullOrBlank() && File(outPath).exists()
+                    val hasPlayable = !item.savedGalleryUri.isNullOrBlank() || hasOutFile
+                    if (hasPlayable) {
+                        TextButton(onClick = onPreview) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Retry")
-                        }
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove item")
+                            Text("Preview")
                         }
                     }
-                    VideoJobStatus.RUNNING, VideoJobStatus.PAUSED_THERMAL -> Unit
+                    if (hasOutFile) {
+                        TextButton(onClick = onSave) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (item.savedGalleryUri != null) "Saved" else "Save")
+                        }
+                    }
+                    IconButton(onClick = onRemove) {
+                        Icon(Icons.Default.Delete, contentDescription = "Remove item")
+                    }
                 }
+                VideoJobStatus.FAILED, VideoJobStatus.CANCELLED -> {
+                    TextButton(onClick = onRetry) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Retry")
+                    }
+                    IconButton(onClick = onRemove) {
+                        Icon(Icons.Default.Delete, contentDescription = "Remove item")
+                    }
+                }
+                VideoJobStatus.RUNNING, VideoJobStatus.PAUSED_THERMAL -> Unit
             }
         }
     }
@@ -1518,6 +1681,7 @@ private fun VideoPreviewDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TopazColors.CardSurface,
         title = {
             Text(
                 text = item.fileName,
@@ -1552,7 +1716,7 @@ private fun VideoPreviewDialog(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = TopazColors.EmeraldOk
                     )
                 }
             }
@@ -1591,26 +1755,6 @@ private fun formatResolutionLabel(width: Int, height: Int): String {
     }
 }
 
-private fun formatElapsed(ms: Long): String {
-    val sec = (ms / 1000L).coerceAtLeast(0L)
-    val mins = sec / 60L
-    val remSec = sec % 60L
-    return String.format(Locale.US, "%02d:%02d", mins, remSec)
-}
-
-private fun formatEtaText(etaMs: Long): String {
-    if (etaMs < 0L) return "Calculating..."
-    val totalSec = (etaMs / 1000L).coerceAtLeast(0L)
-    val hours = totalSec / 3600L
-    val mins = (totalSec % 3600L) / 60L
-    val secs = totalSec % 60L
-    return when {
-        hours > 0 -> "~${hours}h ${mins}m left"
-        mins > 0 -> "~${mins}m ${secs}s left"
-        else -> "~${secs}s left"
-    }
-}
-
 @Composable
 private fun VideoProgressCard(
     videoState: VideoUpscaleState.Processing,
@@ -1619,142 +1763,48 @@ private fun VideoProgressCard(
 ) {
     val pct = (videoState.overallFraction * 100).toInt().coerceIn(0, 100)
     val displayFrame = videoState.currentFrame.coerceAtLeast(1).coerceAtMost(videoState.totalFrames.coerceAtLeast(1))
-    val etaText = formatEtaText(videoState.etaMs)
     val speedText = if (videoState.secPerFrame > 0f) {
-        String.format(Locale.US, "%.1f s/frame", videoState.secPerFrame)
+        String.format(Locale.US, "%.2fs/frame", videoState.secPerFrame)
     } else {
-        "— s/frame"
+        "—/frame"
     }
-    val backendText = if (videoState.isVulkan) "Vulkan GPU" else "CPU"
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            if (videoState.fileName.isNotBlank()) {
-                Text(
-                    text = videoState.fileName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-            }
-
-            if (videoState.isThermalPaused) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    val tempStr = videoState.batteryTempC?.let {
-                        String.format(Locale.US, " (%.1f°C)", it)
-                    } ?: ""
-                    Text(
-                        text = "Cooling down device...$tempStr",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Paused at frame $displayFrame / ${videoState.totalFrames} ($pct%). Processing will auto-resume once device cools.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Text(
-                    text = "Enhancing Video • $pct%",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Frame $displayFrame / ${videoState.totalFrames} • $etaText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (videoState.sceneCutsSkipped > 0) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Scene cuts skipped: ${videoState.sceneCutsSkipped}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            videoState.statusNote?.let { note ->
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Elapsed: ${formatElapsed(videoState.elapsedMs)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Speed: $speedText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Backend: $backendText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            LinearProgressIndicator(
-                progress = { videoState.overallFraction.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            if (videoState.isThermalPaused) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onResumeThermal,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Resume Anyway")
-                    }
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cancel")
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cancel")
-                }
-            }
+    val stage = if (videoState.isThermalPaused) {
+        val tempStr = videoState.batteryTempC?.let { String.format(Locale.US, " (%.1f°C)", it) } ?: ""
+        "Cooling down device$tempStr"
+    } else {
+        videoState.stageLabel.ifBlank { "Frame $displayFrame / ${videoState.totalFrames}" }
+    }
+    val thermalMsg = if (videoState.isThermalPaused) {
+        "Paused at frame $displayFrame / ${videoState.totalFrames} ($pct%). Processing will auto-resume once device cools."
+    } else {
+        null
+    }
+    val extraNote = buildString {
+        if (videoState.sceneCutsSkipped > 0) {
+            append("Scene cuts skipped: ${videoState.sceneCutsSkipped}")
         }
-    }
+        videoState.statusNote?.let { note ->
+            if (isNotEmpty()) append(" • ")
+            append(note)
+        }
+    }.takeIf { it.isNotBlank() }
+
+    StudioProcessingCard(
+        title = videoState.fileName.ifBlank { "Enhancing Video" },
+        stageLabel = stage,
+        progressFraction = videoState.overallFraction,
+        elapsedMs = videoState.elapsedMs,
+        etaMs = videoState.etaMs,
+        speedText = speedText,
+        outputInfoLabel = videoState.outputInfoLabel.ifBlank {
+            if (videoState.isVulkan) "Vulkan FP16" else "CPU"
+        },
+        isVulkan = videoState.isVulkan,
+        previewThumbnail = videoState.previewThumbnail,
+        subtitleNote = extraNote,
+        isThermalPaused = videoState.isThermalPaused,
+        thermalPauseMessage = thermalMsg,
+        onResumeThermal = onResumeThermal,
+        onCancel = onCancel
+    )
 }

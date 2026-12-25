@@ -203,6 +203,9 @@ object VideoJobStateHolder {
                     put("codec", item.codec.name)
                     put("bitrateTier", item.bitrateTier.name)
                     put("thermalAutoPause", item.thermalAutoPause)
+                    put("maxDurationUs", item.maxDurationUs ?: -1L)
+                    put("trimLabel", item.trimLabel)
+                    put("outputInfoLabel", item.outputInfoLabel)
                     put("totalFrames", item.totalFrames)
                     put("elapsedMs", item.elapsedMs)
                     put("isVulkan", item.isVulkan)
@@ -282,6 +285,9 @@ object VideoJobStateHolder {
                         codec = codec,
                         bitrateTier = tier,
                         thermalAutoPause = obj.optBoolean("thermalAutoPause", true),
+                        maxDurationUs = obj.optLong("maxDurationUs", -1L).takeIf { it > 0L },
+                        trimLabel = obj.optString("trimLabel", "Full"),
+                        outputInfoLabel = obj.optString("outputInfoLabel", ""),
                         status = VideoJobStatus.COMPLETED,
                         currentFrame = obj.optInt("totalFrames", 0),
                         totalFrames = obj.optInt("totalFrames", 0),
@@ -441,6 +447,9 @@ class VideoUpscaleService : Service() {
         var lastUiEmitMs = 0L
         var lastNotifyMs = 0L
         var activeStatusNote: String? = null
+        var activeOutputInfo: String = item.outputInfoLabel
+        var activeStageLabel: String = "Preparing Vulkan GPU..."
+        var activeThumbnail: android.graphics.Bitmap? = null
         val isThermalPausedFlag = AtomicBoolean(false)
 
         val gfpganPaths = if (item.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
@@ -459,7 +468,9 @@ class VideoUpscaleService : Service() {
                 overallFraction = 0f,
                 elapsedMs = 0L,
                 etaMs = -1L,
-                isVulkan = false
+                isVulkan = false,
+                stageLabel = activeStageLabel,
+                outputInfoLabel = activeOutputInfo
             )
         )
 
@@ -490,6 +501,7 @@ class VideoUpscaleService : Service() {
                 enableFaceRecovery = item.enableFaceRecovery && gfpganPaths != null,
                 faceStrength = item.faceStrength,
                 gfpganPaths = gfpganPaths,
+                maxDurationUs = item.maxDurationUs,
                 cancelFlag = cancelFlag,
                 beforeFrameThermalCheck = thermalCheck@{ completedFrames, totalFrames ->
                     if (!item.thermalAutoPause || thermalOverrideForJob.get() || cancelFlag.get()) {
@@ -526,7 +538,10 @@ class VideoUpscaleService : Service() {
                                     isVulkan = false,
                                     isThermalPaused = true,
                                     batteryTempC = snap.batteryTempC,
-                                    statusNote = activeStatusNote
+                                    statusNote = activeStatusNote,
+                                    stageLabel = "Cooling down device...",
+                                    outputInfoLabel = activeOutputInfo,
+                                    previewThumbnail = activeThumbnail
                                 )
                             )
                             VideoJobStateHolder.updateItem(item.id) {
@@ -574,8 +589,24 @@ class VideoUpscaleService : Service() {
                 onStatusNote = { note ->
                     activeStatusNote = note
                     VideoJobStateHolder.updateItem(item.id) { it.copy(statusNote = note) }
+                },
+                onOutputInfo = { info ->
+                    activeOutputInfo = info
+                    val cur = VideoJobStateHolder.state.value
+                    if (cur is VideoUpscaleState.Processing && cur.jobId == item.id) {
+                        VideoJobStateHolder.update(cur.copy(outputInfoLabel = info))
+                    }
+                    VideoJobStateHolder.updateItem(item.id) { it.copy(outputInfoLabel = info) }
+                },
+                onPreviewThumbnail = { bmp ->
+                    activeThumbnail = bmp
+                    val cur = VideoJobStateHolder.state.value
+                    if (cur is VideoUpscaleState.Processing && cur.jobId == item.id) {
+                        VideoJobStateHolder.update(cur.copy(previewThumbnail = bmp))
+                    }
                 }
-            ) { completedFrames, totalFrames, currentTileProgress, isVulkan, sceneCutsSkipped ->
+            ) { completedFrames, totalFrames, currentTileProgress, isVulkan, sceneCutsSkipped, stageLabel ->
+                activeStageLabel = stageLabel
                 val now = System.currentTimeMillis()
                 if (completedFrames > lastFrames) {
                     val frameDurationSec = ((now - lastFrameTimeMs).coerceAtLeast(1L)) / 1000.0
@@ -599,7 +630,7 @@ class VideoUpscaleService : Service() {
                     0f
                 }
 
-                if (now - lastUiEmitMs >= 200L || completedFrames == totalFrames) {
+                if (now - lastUiEmitMs >= 180L || completedFrames == totalFrames) {
                     lastUiEmitMs = now
                     VideoJobStateHolder.update(
                         VideoUpscaleState.Processing(
@@ -616,7 +647,10 @@ class VideoUpscaleService : Service() {
                             sceneCutsSkipped = sceneCutsSkipped,
                             isThermalPaused = false,
                             batteryTempC = null,
-                            statusNote = activeStatusNote
+                            statusNote = activeStatusNote,
+                            stageLabel = activeStageLabel,
+                            outputInfoLabel = activeOutputInfo,
+                            previewThumbnail = activeThumbnail
                         )
                     )
                     VideoJobStateHolder.updateItem(item.id) {

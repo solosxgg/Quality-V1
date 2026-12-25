@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <android/log.h>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "cpu.h"
@@ -22,6 +24,11 @@ Upscaler::~Upscaler() {
 }
 
 bool Upscaler::init(AAssetManager* assetManager, const std::string& modelBasePath) {
+    if (initialized_ && loadedModelKey_ == modelBasePath) {
+        LOGI("Reusing cached NCNN model & Vulkan pipelines: %s", modelBasePath.c_str());
+        return true;
+    }
+
     release();
 
     if (!assetManager) {
@@ -48,17 +55,21 @@ bool Upscaler::init(AAssetManager* assetManager, const std::string& modelBasePat
     int retParam = net_.load_param(assetManager, paramPath.c_str());
     if (retParam != 0) {
         LOGE("Failed to load param: %s (err=%d)", paramPath.c_str(), retParam);
+        net_.clear();
         return false;
     }
 
     int retBin = net_.load_model(assetManager, binPath.c_str());
     if (retBin != 0) {
         LOGE("Failed to load model bin: %s (err=%d)", binPath.c_str(), retBin);
+        net_.clear();
         return false;
     }
 
+    loadedModelKey_ = modelBasePath;
     initialized_ = true;
-    LOGI("Model loaded successfully: %s", modelBasePath.c_str());
+    LOGI("Model loaded & cached successfully: %s (tile=%d, pad=%d, threads=%d)",
+         modelBasePath.c_str(), recommendedTileSize(), recommendedPad(), threads);
     return true;
 }
 
@@ -67,7 +78,22 @@ void Upscaler::release() {
         net_.clear();
         initialized_ = false;
     }
+    loadedModelKey_.clear();
     useVulkan_ = false;
+}
+
+int Upscaler::recommendedTileSize() const {
+    if (loadedModelKey_.find("x4plus") != std::string::npos) {
+        return 128;
+    }
+    return 256;
+}
+
+int Upscaler::recommendedPad() const {
+    if (loadedModelKey_.find("x4plus") != std::string::npos) {
+        return 12;
+    }
+    return 16;
 }
 
 int Upscaler::upscaleRgba(
@@ -77,17 +103,20 @@ int Upscaler::upscaleRgba(
     uint8_t* outRgba,
     int tileSize,
     int pad,
-    const std::function<void(int)>& onProgress,
+    const std::function<void(int, int, int)>& onProgress,
     std::atomic<bool>& cancelFlag
 ) {
     if (!initialized_ || !inRgba || !outRgba || width <= 0 || height <= 0) {
         return -1;
     }
 
+    const int effTileSize = (tileSize > 0) ? tileSize : recommendedTileSize();
+    const int effPad = (pad >= 0) ? pad : recommendedPad();
+
     const int outWidth = width * kScale;
 
-    const int tilesX = (width + tileSize - 1) / tileSize;
-    const int tilesY = (height + tileSize - 1) / tileSize;
+    const int tilesX = (width + effTileSize - 1) / effTileSize;
+    const int tilesY = (height + effTileSize - 1) / effTileSize;
     const int totalTiles = tilesX * tilesY;
     int completedTiles = 0;
 
@@ -98,7 +127,7 @@ int Upscaler::upscaleRgba(
     std::vector<uint8_t> outTileRgb;
 
     if (onProgress) {
-        onProgress(0);
+        onProgress(0, 0, totalTiles);
     }
 
     for (int ty = 0; ty < tilesY; ++ty) {
@@ -109,16 +138,16 @@ int Upscaler::upscaleRgba(
             }
 
             // Valid region in input image
-            const int x0 = tx * tileSize;
-            const int y0 = ty * tileSize;
-            const int x1 = std::min(x0 + tileSize, width);
-            const int y1 = std::min(y0 + tileSize, height);
+            const int x0 = tx * effTileSize;
+            const int y0 = ty * effTileSize;
+            const int x1 = std::min(x0 + effTileSize, width);
+            const int y1 = std::min(y0 + effTileSize, height);
 
             // Padded region in input image
-            const int px0 = std::max(x0 - pad, 0);
-            const int py0 = std::max(y0 - pad, 0);
-            const int px1 = std::min(x1 + pad, width);
-            const int py1 = std::min(y1 + pad, height);
+            const int px0 = std::max(x0 - effPad, 0);
+            const int py0 = std::max(y0 - effPad, 0);
+            const int px1 = std::min(x1 + effPad, width);
+            const int py1 = std::min(y1 + effPad, height);
 
             const int pWidth = px1 - px0;
             const int pHeight = py1 - py0;
@@ -126,8 +155,8 @@ int Upscaler::upscaleRgba(
             // Extract RGB (drop alpha for NCNN inference)
             tileRgb.resize(static_cast<size_t>(pWidth) * pHeight * 3);
             for (int row = 0; row < pHeight; ++row) {
-                const uint8_t* srcRow = inRgba + ((py0 + row) * width + px0) * 4;
-                uint8_t* dstRow = tileRgb.data() + row * pWidth * 3;
+                const uint8_t* srcRow = inRgba + (static_cast<size_t>(py0 + row) * width + px0) * 4;
+                uint8_t* dstRow = tileRgb.data() + static_cast<size_t>(row) * pWidth * 3;
                 for (int col = 0; col < pWidth; ++col) {
                     dstRow[col * 3 + 0] = srcRow[col * 4 + 0];
                     dstRow[col * 3 + 1] = srcRow[col * 4 + 1];
@@ -139,6 +168,7 @@ int Upscaler::upscaleRgba(
             inMat.substract_mean_normalize(nullptr, normVals);
 
             ncnn::Extractor ex = net_.create_extractor();
+            ex.set_light_mode(true);
             ex.input("data", inMat);
 
             ncnn::Mat outMat;
@@ -164,8 +194,8 @@ int Upscaler::upscaleRgba(
             const int dstStartY = y0 * kScale;
 
             for (int row = 0; row < validOutH; ++row) {
-                const uint8_t* srcRow = outTileRgb.data() + ((cropTop + row) * outTileW + cropLeft) * 3;
-                uint8_t* dstRow = outRgba + ((dstStartY + row) * outWidth + dstStartX) * 4;
+                const uint8_t* srcRow = outTileRgb.data() + (static_cast<size_t>(cropTop + row) * outTileW + cropLeft) * 3;
+                uint8_t* dstRow = outRgba + (static_cast<size_t>(dstStartY + row) * outWidth + dstStartX) * 4;
                 for (int col = 0; col < validOutW; ++col) {
                     dstRow[col * 4 + 0] = srcRow[col * 3 + 0];
                     dstRow[col * 4 + 1] = srcRow[col * 3 + 1];
@@ -176,8 +206,13 @@ int Upscaler::upscaleRgba(
 
             ++completedTiles;
             if (onProgress) {
-                int pct = (completedTiles * 100) / totalTiles;
-                onProgress(pct);
+                const int pct = (completedTiles * 100) / totalTiles;
+                onProgress(pct, completedTiles, totalTiles);
+            }
+
+            // Brief GPU/CPU yield between tiles so RenderThread & SurfaceFlinger stay responsive
+            if (completedTiles < totalTiles) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         }
     }
@@ -194,7 +229,7 @@ int Upscaler::upscaleScaledRgba(
     const TopazParams& params,
     int tileSize,
     int pad,
-    const std::function<void(int)>& onProgress,
+    const std::function<void(int, int, int)>& onProgress,
     std::atomic<bool>& cancelFlag
 ) {
     if (!inRgba || !outRgba || width <= 0 || height <= 0) {
@@ -208,7 +243,7 @@ int Upscaler::upscaleScaledRgba(
             applyTopazPolish(outRgba, width, height, params, inRgba, width, height);
         }
         if (onProgress) {
-            onProgress(100);
+            onProgress(100, 1, 1);
         }
         return 0;
     }

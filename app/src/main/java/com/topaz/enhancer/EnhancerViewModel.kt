@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +44,13 @@ sealed interface EnhancerUiState {
         val progress: Int,
         val isVulkan: Boolean,
         val elapsedMs: Long,
-        val stageLabel: String = "Upscaling photo..."
+        val etaMs: Long = -1L,
+        val completedTiles: Int = 0,
+        val totalTiles: Int = 0,
+        val secPerTile: Float = 0f,
+        val stageLabel: String = "Preparing Vulkan GPU...",
+        val outputInfoLabel: String = "",
+        val previewThumbnail: Bitmap? = null
     ) : EnhancerUiState
 
     data class Result(
@@ -55,7 +62,8 @@ sealed interface EnhancerUiState {
         val savedMessage: String? = null,
         val scaleUsed: Int = 4,
         val facesRestored: Int = 0,
-        val autopilotBadge: String? = null
+        val autopilotBadge: String? = null,
+        val resolutionNote: String? = null
     ) : EnhancerUiState
 
     data class Error(val message: String) : EnhancerUiState
@@ -79,7 +87,6 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
     private var upscaleJob: Job? = null
     private var videoAutopilotJob: Job? = null
     private var videoFramePreviewJob: Job? = null
-    private var currentModelPath: String? = null
 
     private val _photoSettings = MutableStateFlow(presetRepository.loadPhotoSettings())
     val photoSettings: StateFlow<PhotoStudioSettings> = _photoSettings.asStateFlow()
@@ -207,7 +214,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         val safeScale = if (custom.scale == 1) 2 else custom.scale
         updatePhotoSettings {
             it.copy(
-                preset = EnhancementPreset.PROTEUS,
+                preset = EnhancementPreset.THEIA,
                 modelAssetPath = custom.modelAssetPath,
                 scale = safeScale,
                 topazParams = custom.topazParams.clamped(),
@@ -217,6 +224,19 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             )
         }
         _photoAutopilotBadge.value = null
+    }
+
+    fun setPhotoModel(modelAssetPath: String) {
+        updatePhotoSettings {
+            it.copy(
+                modelAssetPath = modelAssetPath,
+                activeCustomPresetId = null
+            )
+        }
+    }
+
+    fun setPhotoMaxResolution(cap: PhotoResolutionCap) {
+        updatePhotoSettings { it.copy(maxOutputResolution = cap) }
     }
 
     fun setPhotoScale(newScale: Int) {
@@ -322,7 +342,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
         updateVideoSettings { vs ->
             vs.copy(
-                preset = EnhancementPreset.PROTEUS,
+                preset = EnhancementPreset.THEIA,
                 modelAssetPath = custom.modelAssetPath,
                 scale = custom.scale,
                 topazParams = custom.topazParams.clamped(),
@@ -336,6 +356,21 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 activeCustomPresetId = custom.id
             )
         }
+        recomputeProjectedExportPlan()
+    }
+
+    fun setVideoModel(modelAssetPath: String) {
+        updateVideoSettings {
+            it.copy(
+                modelAssetPath = modelAssetPath,
+                activeCustomPresetId = null
+            )
+        }
+        recomputeProjectedExportPlan()
+    }
+
+    fun setVideoTrimDuration(trimDuration: VideoTrimDuration) {
+        updateVideoSettings { it.copy(trimDuration = trimDuration) }
         recomputeProjectedExportPlan()
     }
 
@@ -612,14 +647,9 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 if (targetScale > 1) {
-                    _videoFramePreviewState.value = VideoFramePreviewState.Loading("Loading ${ModelAssets.displayNameFor(settings.modelAssetPath)}...")
+                    _videoFramePreviewState.value = VideoFramePreviewState.Loading("Preparing ${ModelAssets.shortNameFor(settings.modelAssetPath)} GPU...")
                     val initOk = withContext(Dispatchers.IO) {
-                        if (currentModelPath != settings.modelAssetPath) {
-                            upscaler.nativeRelease()
-                            val ok = upscaler.nativeInit(context.assets, settings.modelAssetPath)
-                            currentModelPath = if (ok) settings.modelAssetPath else null
-                        }
-                        currentModelPath == settings.modelAssetPath
+                        upscaler.nativeInit(context.assets, settings.modelAssetPath)
                     }
                     if (!initOk) {
                         _videoFramePreviewState.value = VideoFramePreviewState.Error("Failed to load AI model for preview.")
@@ -790,6 +820,12 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
         }
         val vs = _videoSettings.value
         val outFps = if (vs.enableRife) meta.fps * 2f else meta.fps
+        val trimMs = vs.trimDuration.maxDurationUs?.let { it / 1000L }
+        val effectiveDurationMs = if (trimMs != null && trimMs > 0L && (meta.durationMs <= 0L || trimMs < meta.durationMs)) {
+            trimMs
+        } else {
+            meta.durationMs
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             val plan = VideoEncoderHelper.resolveEncoderPlan(
@@ -798,7 +834,7 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 rotation = meta.rotation,
                 scale = vs.scale,
                 fps = outFps,
-                durationMs = meta.durationMs,
+                durationMs = effectiveDurationMs,
                 requestedCodec = vs.codec,
                 bitrateTier = vs.bitrateTier
             )
@@ -937,6 +973,16 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             _customPresets.value.firstOrNull { it.id == cid }?.name
         } ?: vs.preset.displayName
 
+        val meta = _videoMetadata.value
+        val plan = _projectedExportPlan.value
+        val outputInfo = if (meta != null) {
+            val outW = plan?.outDisplayWidth ?: (meta.width * vs.scale)
+            val outH = plan?.outDisplayHeight ?: (meta.height * vs.scale)
+            "${formatCompactResolution(meta.width, meta.height)} → ${formatCompactResolution(outW, outH)} • ${vs.trimDuration.shortLabel}"
+        } else {
+            "${vs.scale}x • ${vs.trimDuration.shortLabel}"
+        }
+
         return VideoQueueItem(
             id = UUID.randomUUID().toString().substring(0, 8),
             inputUriString = uri.toString(),
@@ -953,8 +999,24 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             faceStrength = vs.faceStrength,
             codec = effectiveCodec,
             bitrateTier = vs.bitrateTier,
-            thermalAutoPause = vs.thermalAutoPause
+            thermalAutoPause = vs.thermalAutoPause,
+            maxDurationUs = vs.trimDuration.maxDurationUs,
+            trimLabel = vs.trimDuration.shortLabel,
+            outputInfoLabel = outputInfo
         )
+    }
+
+    private fun formatCompactResolution(w: Int, h: Int): String {
+        val shortEdge = min(w, h)
+        val longEdge = max(w, h)
+        return when {
+            shortEdge >= 2160 || longEdge >= 3840 -> "4K"
+            shortEdge >= 1440 || longEdge >= 2560 -> "1440p"
+            shortEdge >= 1080 || longEdge >= 1920 -> "1080p"
+            shortEdge >= 720 || longEdge >= 1280 -> "720p"
+            shortEdge > 0 -> "${shortEdge}p"
+            else -> "${w}x${h}"
+        }
     }
 
     private fun takeReadPermissionSafe(uri: Uri) {
@@ -1038,16 +1100,10 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
             var timerJob: Job? = null
 
             try {
-                val decodedInput = withContext(Dispatchers.IO) {
+                val initialSettings = _photoSettings.value
+                val (decodedInput, rawSourceWidth, rawSourceHeight) = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val decoded = BitmapFactory.decodeStream(stream)
-                        if (decoded != null && decoded.config != Bitmap.Config.ARGB_8888) {
-                            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
-                        } else {
-                            decoded
-                        }
-                    }
+                    decodePhotoSmart(context, uri, initialSettings)
                 }
 
                 if (decodedInput == null) {
@@ -1055,19 +1111,37 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
 
-                val inputBitmap: Bitmap = decodedInput
+                var inputBitmap: Bitmap = decodedInput
                 cleanupInputBitmap = inputBitmap
+
+                // Lightweight thumbnail kept independent of inputBitmap lifecycle for live scanning preview
+                val previewThumb = withContext(Dispatchers.IO) {
+                    createThumbnailCopy(inputBitmap, 480)
+                }
+
+                _uiState.update { cur ->
+                    if (cur is EnhancerUiState.Processing) {
+                        cur.copy(previewThumbnail = previewThumb)
+                    } else {
+                        cur
+                    }
+                }
 
                 var activeSettings = _photoSettings.value
                 var appliedAutopilotBadge: String? = null
 
                 if (activeSettings.preset == EnhancementPreset.AUTOPILOT) {
-                    _uiState.value = EnhancerUiState.Processing(
-                        progress = 3,
-                        isVulkan = false,
-                        elapsedMs = System.currentTimeMillis() - startTime,
-                        stageLabel = "Autopilot analyzing photo..."
-                    )
+                    _uiState.update { cur ->
+                        if (cur is EnhancerUiState.Processing) {
+                            cur.copy(
+                                progress = 3,
+                                elapsedMs = System.currentTimeMillis() - startTime,
+                                stageLabel = "Autopilot analyzing photo..."
+                            )
+                        } else {
+                            cur
+                        }
+                    }
                     val rec = AutopilotAnalyzer.analyzeBitmap(inputBitmap, isVideo = false)
                     val autoScale = if (rec.recommendedScale == 1) 2 else rec.recommendedScale
                     updatePhotoSettings { ps ->
@@ -1085,15 +1159,47 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     _photoAutopilotBadge.value = rec.badgeText
                 }
 
+                val targetScale = activeSettings.scale
+                val resCapPx = activeSettings.maxOutputResolution.maxEdgePx
+                var resolutionNote: String? = null
+                if (resCapPx > 0) {
+                    val maxInputEdge = (resCapPx.toFloat() / targetScale.toFloat()).toInt().coerceAtLeast(128)
+                    val curLongEdge = max(inputBitmap.width, inputBitmap.height)
+                    if (curLongEdge > maxInputEdge) {
+                        val preScaled = withContext(Dispatchers.IO) {
+                            downsampleToExactEdge(inputBitmap, maxInputEdge)
+                        }
+                        if (preScaled !== inputBitmap) {
+                            inputBitmap.recycle()
+                            inputBitmap = preScaled
+                            cleanupInputBitmap = inputBitmap
+                        }
+                        resolutionNote = "Smart ${activeSettings.maxOutputResolution.shortLabel} cap (${rawSourceWidth}×${rawSourceHeight} → ${inputBitmap.width * targetScale}×${inputBitmap.height * targetScale})"
+                    }
+                } else if (rawSourceWidth > inputBitmap.width || rawSourceHeight > inputBitmap.height) {
+                    resolutionNote = "Smart ${activeSettings.maxOutputResolution.shortLabel} cap (${rawSourceWidth}×${rawSourceHeight} → ${inputBitmap.width * targetScale}×${inputBitmap.height * targetScale})"
+                }
+
+                val outW = inputBitmap.width * targetScale
+                val outH = inputBitmap.height * targetScale
                 val modelPath = activeSettings.modelAssetPath
+
+                _uiState.update { cur ->
+                    if (cur is EnhancerUiState.Processing) {
+                        cur.copy(
+                            progress = 4,
+                            elapsedMs = System.currentTimeMillis() - startTime,
+                            stageLabel = "Preparing Vulkan GPU...",
+                            outputInfoLabel = "${rawSourceWidth}×${rawSourceHeight} → ${outW}×${outH} • ${ModelAssets.shortNameFor(modelPath)}"
+                        )
+                    } else {
+                        cur
+                    }
+                }
+
                 val initOk = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    if (currentModelPath != modelPath) {
-                        upscaler.nativeRelease()
-                        val ok = upscaler.nativeInit(context.assets, modelPath)
-                        currentModelPath = if (ok) modelPath else null
-                    }
-                    currentModelPath == modelPath
+                    upscaler.nativeInit(context.assets, modelPath)
                 }
 
                 if (!initOk) {
@@ -1108,33 +1214,43 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val isVulkan = upscaler.nativeIsUsingVulkan()
                 val gfpganPaths = if (activeSettings.enableFaceRecovery) modelManager.getGfpganModelPaths() else null
                 val runFaceRecovery = gfpganPaths != null && activeSettings.faceStrength > 0.001f
+                val backendTag = if (isVulkan) "Vulkan FP16" else "CPU"
+                val outInfo = "${formatCompactResolution(rawSourceWidth, rawSourceHeight)} → ${formatCompactResolution(outW, outH)} • $backendTag"
 
-                _uiState.value = EnhancerUiState.Processing(
-                    progress = 5,
-                    isVulkan = isVulkan,
-                    elapsedMs = System.currentTimeMillis() - startTime,
-                    stageLabel = "Upscaling photo..."
-                )
+                _uiState.update { cur ->
+                    if (cur is EnhancerUiState.Processing) {
+                        cur.copy(
+                            progress = 5,
+                            isVulkan = isVulkan,
+                            elapsedMs = System.currentTimeMillis() - startTime,
+                            stageLabel = "Preparing Vulkan GPU...",
+                            outputInfoLabel = outInfo
+                        )
+                    } else {
+                        cur
+                    }
+                }
 
                 timerJob = launch {
                     while (isActive) {
-                        delay(200)
-                        val current = _uiState.value
-                        if (current is EnhancerUiState.Processing) {
-                            _uiState.value = current.copy(
-                                elapsedMs = System.currentTimeMillis() - startTime
-                            )
+                        delay(1000)
+                        val elapsed = System.currentTimeMillis() - startTime
+                        _uiState.update { current ->
+                            if (current is EnhancerUiState.Processing) {
+                                current.copy(elapsedMs = elapsed)
+                            } else {
+                                current
+                            }
                         }
                     }
                 }
 
-                val targetScale = activeSettings.scale
                 val topazParams = activeSettings.topazParams.clamped()
                 val faceStrength = activeSettings.faceStrength
 
                 val outBitmap: Bitmap = Bitmap.createBitmap(
-                    inputBitmap.width * targetScale,
-                    inputBitmap.height * targetScale,
+                    outW,
+                    outH,
                     Bitmap.Config.ARGB_8888
                 )
                 cleanupOutBitmap = outBitmap
@@ -1142,21 +1258,52 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 val upscaleWeight = if (runFaceRecovery) 0.70f else 1.0f
                 val upscaleParams = if (runFaceRecovery) TopazParams.NONE else topazParams
                 var lastProgressEmitMs = 0L
+                var lastTileCount = 0
+                var lastTileTimeMs = System.currentTimeMillis()
+                val recentTileSec = ArrayDeque<Double>(6)
 
                 val resultCode = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    upscaler.upscaleBitmap(inputBitmap, outBitmap, upscaleParams, targetScale) { pct ->
+                    upscaler.upscaleBitmapWithTiles(inputBitmap, outBitmap, upscaleParams, targetScale) { pct, completedTiles, totalTiles ->
                         val now = System.currentTimeMillis()
-                        if (now - lastProgressEmitMs >= 200L || pct >= 100) {
+                        if (completedTiles > lastTileCount) {
+                            val deltaTiles = completedTiles - lastTileCount
+                            val dtSec = ((now - lastTileTimeMs).coerceAtLeast(1L) / 1000.0) / deltaTiles
+                            lastTileTimeMs = now
+                            lastTileCount = completedTiles
+                            if (recentTileSec.size >= 6) recentTileSec.removeFirst()
+                            recentTileSec.addLast(dtSec)
+                        }
+
+                        if (now - lastProgressEmitMs >= 160L || completedTiles == totalTiles || completedTiles == 0) {
                             lastProgressEmitMs = now
                             val weightedPct = (pct * upscaleWeight).toInt().coerceIn(0, 100)
-                            val current = _uiState.value
-                            if (current is EnhancerUiState.Processing) {
-                                _uiState.value = current.copy(
-                                    progress = weightedPct,
-                                    elapsedMs = now - startTime,
-                                    stageLabel = "Upscaling photo..."
-                                )
+                            val avgSecPerTile = if (recentTileSec.isNotEmpty()) recentTileSec.average() else 0.0
+                            val remainingTiles = (totalTiles - completedTiles).coerceAtLeast(0)
+                            val etaMs = if (completedTiles >= 1 && avgSecPerTile > 0.0) {
+                                (avgSecPerTile * remainingTiles * 1000.0).toLong()
+                            } else {
+                                -1L
+                            }
+                            val stage = if (completedTiles == 0) {
+                                if (isVulkan) "Preparing Vulkan GPU..." else "Preparing AI Engine..."
+                            } else {
+                                "Upscaling • Tile $completedTiles / $totalTiles"
+                            }
+                            _uiState.update { current ->
+                                if (current is EnhancerUiState.Processing) {
+                                    current.copy(
+                                        progress = weightedPct,
+                                        elapsedMs = now - startTime,
+                                        etaMs = etaMs,
+                                        completedTiles = completedTiles,
+                                        totalTiles = totalTiles,
+                                        secPerTile = avgSecPerTile.toFloat(),
+                                        stageLabel = stage
+                                    )
+                                } else {
+                                    current
+                                }
                             }
                         }
                     }
@@ -1183,12 +1330,18 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
                 var facesRestoredCount = 0
                 if (runFaceRecovery && gfpganPaths != null) {
-                    _uiState.value = EnhancerUiState.Processing(
-                        progress = 72,
-                        isVulkan = isVulkan,
-                        elapsedMs = System.currentTimeMillis() - startTime,
-                        stageLabel = "Detecting faces..."
-                    )
+                    _uiState.update { current ->
+                        if (current is EnhancerUiState.Processing) {
+                            current.copy(
+                                progress = 72,
+                                etaMs = -1L,
+                                elapsedMs = System.currentTimeMillis() - startTime,
+                                stageLabel = "Restoring Faces..."
+                            )
+                        } else {
+                            current
+                        }
+                    }
 
                     val faceResult = withContext(Dispatchers.IO) {
                         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -1200,23 +1353,33 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                         ) { faceIdx, totalFaces ->
                             val faceFrac = if (totalFaces > 0) faceIdx.toFloat() / totalFaces.toFloat() else 1f
                             val pct = (72 + (faceFrac * 22f).toInt()).coerceIn(72, 94)
-                            _uiState.value = EnhancerUiState.Processing(
-                                progress = pct,
-                                isVulkan = isVulkan,
-                                elapsedMs = System.currentTimeMillis() - startTime,
-                                stageLabel = "Restoring face $faceIdx / $totalFaces..."
-                            )
+                            _uiState.update { current ->
+                                if (current is EnhancerUiState.Processing) {
+                                    current.copy(
+                                        progress = pct,
+                                        elapsedMs = System.currentTimeMillis() - startTime,
+                                        stageLabel = "Restoring Faces • $faceIdx / $totalFaces"
+                                    )
+                                } else {
+                                    current
+                                }
+                            }
                         }
                     }
                     facesRestoredCount = faceResult.facesRestored
 
                     if (!topazParams.isNoOp()) {
-                        _uiState.value = EnhancerUiState.Processing(
-                            progress = 96,
-                            isVulkan = isVulkan,
-                            elapsedMs = System.currentTimeMillis() - startTime,
-                            stageLabel = "Applying Topaz Studio polish..."
-                        )
+                        _uiState.update { current ->
+                            if (current is EnhancerUiState.Processing) {
+                                current.copy(
+                                    progress = 96,
+                                    elapsedMs = System.currentTimeMillis() - startTime,
+                                    stageLabel = "Applying Topaz Polish..."
+                                )
+                            } else {
+                                current
+                            }
+                        }
                         withContext(Dispatchers.IO) {
                             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                             upscaler.polishBitmap(outBitmap, topazParams, inputBitmap)
@@ -1226,6 +1389,19 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
 
                 timerJob.cancel()
                 val totalMs = System.currentTimeMillis() - startTime
+
+                _uiState.update { current ->
+                    if (current is EnhancerUiState.Processing) {
+                        current.copy(
+                            progress = 99,
+                            elapsedMs = totalMs,
+                            etaMs = 0L,
+                            stageLabel = "Finalizing output..."
+                        )
+                    } else {
+                        current
+                    }
+                }
 
                 val (previewBefore, previewAfter, fullResPath) = withContext(Dispatchers.IO) {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -1251,7 +1427,8 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                     elapsedMs = totalMs,
                     scaleUsed = targetScale,
                     facesRestored = facesRestoredCount,
-                    autopilotBadge = appliedAutopilotBadge
+                    autopilotBadge = appliedAutopilotBadge,
+                    resolutionNote = resolutionNote
                 )
             } catch (_: CancellationException) {
                 timerJob?.cancel()
@@ -1265,6 +1442,70 @@ class EnhancerViewModel(application: Application) : AndroidViewModel(application
                 _uiState.value = EnhancerUiState.Error(e.message ?: "Unexpected photo processing error.")
             }
         }
+    }
+
+    private fun decodePhotoSmart(
+        context: Application,
+        uri: Uri,
+        settings: PhotoStudioSettings
+    ): Triple<Bitmap?, Int, Int> {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val rawW = boundsOpts.outWidth.coerceAtLeast(0)
+        val rawH = boundsOpts.outHeight.coerceAtLeast(0)
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            val capPx = settings.maxOutputResolution.maxEdgePx
+            if (capPx > 0 && settings.preset != EnhancementPreset.AUTOPILOT && rawW > 0 && rawH > 0) {
+                val targetInEdge = (capPx.toFloat() / settings.scale.coerceAtLeast(1).toFloat()).toInt().coerceAtLeast(128)
+                val longEdge = max(rawW, rawH)
+                var sample = 1
+                while (longEdge / (sample * 2) >= targetInEdge) {
+                    sample *= 2
+                }
+                inSampleSize = sample
+            }
+        }
+
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return Triple(null, rawW, rawH)
+
+        val argb = if (decoded.config != Bitmap.Config.ARGB_8888) {
+            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+        } else {
+            decoded
+        }
+        val finalRawW = if (rawW > 0) rawW else argb.width
+        val finalRawH = if (rawH > 0) rawH else argb.height
+        return Triple(argb, finalRawW, finalRawH)
+    }
+
+    private fun downsampleToExactEdge(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = max(w, h)
+        if (longest <= maxEdge) return bitmap
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val newW = (w * ratio).toInt().coerceAtLeast(1)
+        val newH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    }
+
+    private fun createThumbnailCopy(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = max(w, h)
+        if (longest <= maxEdge) {
+            return bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val newW = (w * ratio).toInt().coerceAtLeast(1)
+        val newH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
     }
 
     fun cancelProcessing() {

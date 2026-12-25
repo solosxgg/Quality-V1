@@ -1,6 +1,7 @@
 package com.topaz.enhancer.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +28,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -59,8 +58,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.topaz.enhancer.CustomPreset
 import com.topaz.enhancer.EnhancementPreset
 import com.topaz.enhancer.ModelAssets
+import com.topaz.enhancer.PhotoResolutionCap
 import com.topaz.enhancer.TopazParams
 import com.topaz.enhancer.VideoFramePreviewState
+import com.topaz.enhancer.ui.theme.TopazColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -75,6 +76,9 @@ fun TopazPresetControlsCard(
     autopilotBadge: String?,
     isAutopilotRunning: Boolean = false,
     copyActionLabel: String,
+    maxResolutionCap: PhotoResolutionCap? = null,
+    onSelectModel: (String) -> Unit,
+    onSelectMaxResolutionCap: ((PhotoResolutionCap) -> Unit)? = null,
     onSelectPreset: (EnhancementPreset) -> Unit,
     onSelectCustomPreset: (CustomPreset) -> Unit,
     onDeleteCustomPreset: (String) -> Unit,
@@ -84,214 +88,286 @@ fun TopazPresetControlsCard(
     onOpenImportPresetDialog: () -> Unit,
     onCopySettingsToOtherTab: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Topaz AI Model & Presets",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenImportPresetDialog) {
-                        Text("Import", maxLines = 1)
-                    }
-                    TextButton(onClick = onOpenSavePresetDialog) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("Save Preset", maxLines = 1)
-                    }
+    StudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "AI Engine & Presets",
+                style = MaterialTheme.typography.titleSmall,
+                color = TopazColors.TextPrimary
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpenImportPresetDialog) {
+                    Text("Import", maxLines = 1)
+                }
+                TextButton(onClick = onOpenSavePresetDialog) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("Save", maxLines = 1)
                 }
             }
+        }
 
-            if (customPresets.isNotEmpty()) {
-                Text(
-                    text = "Saved Custom Presets",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    customPresets.forEach { custom ->
-                        val isSelected = activeCustomPresetId == custom.id
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSelectCustomPreset(custom) },
-                            label = {
-                                Text(
-                                    text = custom.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Share,
-                                            contentDescription = "Copy preset JSON",
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable { onCopyCustomPresetJson(custom) }
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Delete preset",
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable { onDeleteCustomPreset(custom.id) }
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+        // Direct Speed-Tagged AI Model Selector
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = activeModelAssetPath == ModelAssets.MODEL_ANIME_V3,
+                onClick = { onSelectModel(ModelAssets.MODEL_ANIME_V3) },
+                label = {
+                    Text(
+                        text = "Fast 4K (Recommended)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = activeModelAssetPath == ModelAssets.MODEL_X4PLUS,
+                onClick = { onSelectModel(ModelAssets.MODEL_X4PLUS) },
+                label = {
+                    Text(
+                        text = "Ultra HQ Detail (Slower)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
+        if (ModelAssets.isHeavyModel(activeModelAssetPath)) {
+            Spacer(modifier = Modifier.height(6.dp))
+            StudioPillBadge(
+                text = "Heavy model — slower on mobile",
+                accentColor = TopazColors.AmberWarn
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (customPresets.isNotEmpty()) {
+            Text(
+                text = "Saved Custom Presets",
+                style = MaterialTheme.typography.labelSmall,
+                color = TopazColors.CyanAccent
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                EnhancementPreset.entries.forEach { preset ->
-                    val selected = activeCustomPresetId == null && preset == selectedPreset
-                    val autopilotIcon: (@Composable () -> Unit)? = if (preset == EnhancementPreset.AUTOPILOT) {
-                        @Composable {
-                            Icon(
-                                imageVector = Icons.Default.AutoFixHigh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    } else {
-                        null
-                    }
+                customPresets.forEach { custom ->
+                    val isSelected = activeCustomPresetId == custom.id
                     FilterChip(
-                        selected = selected,
-                        onClick = { onSelectPreset(preset) },
-                        leadingIcon = autopilotIcon,
+                        selected = isSelected,
+                        onClick = { onSelectCustomPreset(custom) },
                         label = {
                             Text(
-                                text = preset.displayName,
-                                maxLines = 1
+                                text = custom.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-                    )
-                }
-            }
-
-            val activeCustom = activeCustomPresetId?.let { id -> customPresets.firstOrNull { it.id == id } }
-            val descriptionText = if (activeCustom != null) {
-                "Custom \"${activeCustom.name}\" • ${ModelAssets.displayNameFor(activeCustom.modelAssetPath)} (${activeCustom.scale}x)"
-            } else {
-                selectedPreset.description
-            }
-            Text(
-                text = descriptionText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (autopilotBadge != null || isAutopilotRunning) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isAutopilotRunning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.AutoFixHigh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = autopilotBadge ?: "Autopilot analyzing...",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Scale",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Engine: ${ModelAssets.displayNameFor(activeModelAssetPath)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    availableScales.forEach { s ->
-                        FilterChip(
-                            selected = scale == s,
-                            onClick = { onSelectScale(s) },
-                            label = {
-                                Text(if (s == 1) "1x (Orig)" else "${s}x")
+                        },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = "Copy preset JSON",
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { onCopyCustomPresetJson(custom) }
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Delete preset",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onDeleteCustomPreset(custom.id) }
+                                )
                             }
-                        )
-                    }
+                        }
+                    )
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            EnhancementPreset.entries.forEach { preset ->
+                val selected = activeCustomPresetId == null && preset == selectedPreset
+                val autopilotIcon: (@Composable () -> Unit)? = if (preset == EnhancementPreset.AUTOPILOT) {
+                    @Composable {
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    null
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectPreset(preset) },
+                    leadingIcon = autopilotIcon,
+                    label = {
+                        Text(
+                            text = preset.displayName,
+                            maxLines = 1
+                        )
+                    }
+                )
+            }
+        }
+
+        val activeCustom = activeCustomPresetId?.let { id -> customPresets.firstOrNull { it.id == id } }
+        val descriptionText = if (activeCustom != null) {
+            "Custom \"${activeCustom.name}\" • ${ModelAssets.shortNameFor(activeCustom.modelAssetPath)} (${activeCustom.scale}x)"
+        } else {
+            selectedPreset.description
+        }
+        Text(
+            text = descriptionText,
+            style = MaterialTheme.typography.bodySmall,
+            color = TopazColors.TextMuted
+        )
+
+        if (autopilotBadge != null || isAutopilotRunning) {
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onCopySettingsToOtherTab,
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, TopazColors.CyanAccent.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(copyActionLabel, maxLines = 1)
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isAutopilotRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            tint = TopazColors.CyanAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = autopilotBadge ?: "Autopilot analyzing...",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = "Scale",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TopazColors.TextPrimary
+                )
+                Text(
+                    text = ModelAssets.displayNameFor(activeModelAssetPath),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TopazColors.TextMuted
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                availableScales.forEach { s ->
+                    FilterChip(
+                        selected = scale == s,
+                        onClick = { onSelectScale(s) },
+                        label = {
+                            Text(if (s == 1) "1x (Orig)" else "${s}x")
+                        }
+                    )
+                }
+            }
+        }
+
+        if (maxResolutionCap != null && onSelectMaxResolutionCap != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Max Output Resolution",
+                style = MaterialTheme.typography.labelLarge,
+                color = TopazColors.TextPrimary
+            )
+            Text(
+                text = "Smartly pre-scales huge camera photos so 4x AI finishes cleanly without RAM spikes",
+                style = MaterialTheme.typography.labelSmall,
+                color = TopazColors.TextMuted
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PhotoResolutionCap.entries.forEach { cap ->
+                    FilterChip(
+                        selected = maxResolutionCap == cap,
+                        onClick = { onSelectMaxResolutionCap(cap) },
+                        label = {
+                            Text(
+                                text = cap.displayName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onCopySettingsToOtherTab,
+            border = BorderStroke(1.dp, TopazColors.CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(copyActionLabel, maxLines = 1)
         }
     }
 }
@@ -312,137 +388,133 @@ fun TopazStudioParametersCard(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+    StudioCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Topaz Studio Parameters",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Sharp ${(params.sharpen * 100).roundToInt()}% • Detail ${(params.recoverDetail * 100).roundToInt()}% • Denoise ${(params.denoise * 100).roundToInt()}% • Grain ${(params.filmGrain * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
                 Icon(
-                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse" else "Expand"
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = TopazColors.CyanAccent,
+                    modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Topaz Studio Parameters",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TopazColors.TextPrimary
+                    )
+                    Text(
+                        text = "Sharp ${(params.sharpen * 100).roundToInt()}% • Detail ${(params.recoverDetail * 100).roundToInt()}% • Denoise ${(params.denoise * 100).roundToInt()}% • Grain ${(params.filmGrain * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TopazColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = TopazColors.TextMuted
+            )
+        }
 
-            AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    HorizontalDivider()
-                    Spacer(modifier = Modifier.height(8.dp))
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(top = 10.dp)) {
+                HorizontalDivider(color = TopazColors.CardBorder)
+                Spacer(modifier = Modifier.height(8.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Granular Enhancement Controls",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row {
-                            TextButton(onClick = onCopyJsonToClipboard) {
-                                Text("Copy JSON", maxLines = 1)
-                            }
-                            TextButton(onClick = onResetToPreset) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Reset to Preset", maxLines = 1)
-                            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Granular Enhancement Controls",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TopazColors.CyanAccent
+                    )
+                    Row {
+                        TextButton(onClick = onCopyJsonToClipboard) {
+                            Text("Copy JSON", maxLines = 1)
+                        }
+                        TextButton(onClick = onResetToPreset) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset", maxLines = 1)
                         }
                     }
+                }
 
-                    ParameterSlider(
-                        label = "Sharpen (FidelityFX CAS)",
-                        value = params.sharpen,
-                        valueRange = 0f..1f,
-                        onValueChange = { v -> onParamsChange { it.copy(sharpen = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Recover Detail (Micro-Contrast)",
-                        value = params.recoverDetail,
-                        valueRange = 0f..1f,
-                        onValueChange = { v -> onParamsChange { it.copy(recoverDetail = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Denoise (Edge-Preserving)",
-                        value = params.denoise,
-                        valueRange = 0f..1f,
-                        onValueChange = { v -> onParamsChange { it.copy(denoise = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Anti-Halo (Overshoot Clamp)",
-                        value = params.antiHalo,
-                        valueRange = 0f..1f,
-                        onValueChange = { v -> onParamsChange { it.copy(antiHalo = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Film Grain (Organic Texture)",
-                        value = params.filmGrain,
-                        valueRange = 0f..0.5f,
-                        onValueChange = { v -> onParamsChange { it.copy(filmGrain = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Original Detail Mix",
-                        value = params.originalMix,
-                        valueRange = 0f..1f,
-                        onValueChange = { v -> onParamsChange { it.copy(originalMix = v) } }
-                    )
-                    ParameterSlider(
-                        label = "Face Recovery Strength",
-                        value = faceStrength,
-                        valueRange = 0f..1f,
-                        onValueChange = onFaceStrengthChange
-                    )
+                ParameterSlider(
+                    label = "Sharpen (FidelityFX CAS)",
+                    value = params.sharpen,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onParamsChange { it.copy(sharpen = v) } }
+                )
+                ParameterSlider(
+                    label = "Recover Detail (Micro-Contrast)",
+                    value = params.recoverDetail,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onParamsChange { it.copy(recoverDetail = v) } }
+                )
+                ParameterSlider(
+                    label = "Denoise (Edge-Preserving)",
+                    value = params.denoise,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onParamsChange { it.copy(denoise = v) } }
+                )
+                ParameterSlider(
+                    label = "Anti-Halo (Overshoot Clamp)",
+                    value = params.antiHalo,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onParamsChange { it.copy(antiHalo = v) } }
+                )
+                ParameterSlider(
+                    label = "Film Grain (Organic Texture)",
+                    value = params.filmGrain,
+                    valueRange = 0f..0.5f,
+                    onValueChange = { v -> onParamsChange { it.copy(filmGrain = v) } }
+                )
+                ParameterSlider(
+                    label = "Original Detail Mix",
+                    value = params.originalMix,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onParamsChange { it.copy(originalMix = v) } }
+                )
+                ParameterSlider(
+                    label = "Face Recovery Strength",
+                    value = faceStrength,
+                    valueRange = 0f..1f,
+                    onValueChange = onFaceStrengthChange
+                )
 
-                    if (isVideoTab && onRifeSensitivityChange != null) {
-                        ParameterSlider(
-                            label = if (enableRife && sceneCutGuard) {
-                                "RIFE Scene-Cut Sensitivity"
-                            } else {
-                                "RIFE Scene-Cut Sensitivity (enable RIFE + Guard)"
-                            },
-                            value = rifeSceneCutSensitivity,
-                            valueRange = 0.10f..0.50f,
-                            enabled = enableRife && sceneCutGuard,
-                            onValueChange = onRifeSensitivityChange
-                        )
-                    }
+                if (isVideoTab && onRifeSensitivityChange != null) {
+                    ParameterSlider(
+                        label = if (enableRife && sceneCutGuard) {
+                            "RIFE Scene-Cut Sensitivity"
+                        } else {
+                            "RIFE Scene-Cut Sensitivity (enable RIFE + Guard)"
+                        },
+                        value = rifeSceneCutSensitivity,
+                        valueRange = 0.10f..0.50f,
+                        enabled = enableRife && sceneCutGuard,
+                        onValueChange = onRifeSensitivityChange
+                    )
                 }
             }
         }
@@ -467,7 +539,7 @@ private fun ParameterSlider(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled) TopazColors.TextPrimary else TopazColors.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -476,7 +548,7 @@ private fun ParameterSlider(
             Text(
                 text = "${(value * 100f).roundToInt()}%",
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled) TopazColors.CyanAccent else TopazColors.TextMuted,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -503,6 +575,7 @@ fun SaveCustomPresetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TopazColors.CardSurface,
         title = { Text("Save Custom Preset") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -516,7 +589,7 @@ fun SaveCustomPresetDialog(
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TopazColors.TextMuted
                 )
                 OutlinedButton(
                     onClick = {
@@ -562,6 +635,7 @@ fun ImportPresetJsonDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TopazColors.CardSurface,
         title = { Text("Import Preset JSON") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -594,7 +668,7 @@ fun ImportPresetJsonDialog(
                     Text(
                         text = err,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
+                        color = TopazColors.ErrorRed
                     )
                 }
             }
@@ -633,9 +707,9 @@ fun VideoFramePreviewDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(18.dp),
+            color = TopazColors.CardSurface,
+            border = BorderStroke(1.dp, TopazColors.CardBorder),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .padding(vertical = 16.dp)
@@ -688,7 +762,7 @@ fun VideoFramePreviewDialog(
                         Text(
                             text = previewState.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
+                            color = TopazColors.ErrorRed
                         )
                         Button(
                             onClick = onDismiss,
@@ -716,7 +790,7 @@ fun VideoFramePreviewDialog(
                         Text(
                             text = previewState.summaryLabel,
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                            color = TopazColors.CyanAccent
                         )
 
                         val secPos = previewState.framePositionMs / 1000f
@@ -739,7 +813,7 @@ fun VideoFramePreviewDialog(
                                 faceNote
                             ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = TopazColors.TextMuted
                         )
 
                         Row(

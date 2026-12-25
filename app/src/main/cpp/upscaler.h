@@ -16,7 +16,8 @@ public:
     Upscaler();
     ~Upscaler();
 
-    // Load model from Android assets (e.g. "models/realesr-animevideov3-x4")
+    // Load model from Android assets (e.g. "models/realesr-animevideov3-x4").
+    // Keeps the active ncnn::Net and Vulkan pipelines cached when modelBasePath is unchanged.
     bool init(AAssetManager* assetManager, const std::string& modelBasePath);
 
     // Release NCNN net and Vulkan resources
@@ -25,8 +26,13 @@ public:
     // Returns true if Vulkan GPU compute is active
     bool isUsingVulkan() const { return useVulkan_; }
 
+    // Returns adaptive tile size / pad tuned for the currently loaded model
+    int recommendedTileSize() const;
+    int recommendedPad() const;
+
     // Tiled 4x upscaling on RGBA8888 buffers.
     // outRgba must be pre-allocated with size (width * 4) * (height * 4) * 4 bytes.
+    // onProgress receives (percent, completedTiles, totalTiles).
     // Returns: 0 = success, 1 = cancelled, -1 = error
     int upscaleRgba(
         const uint8_t* inRgba,
@@ -35,12 +41,13 @@ public:
         uint8_t* outRgba,
         int tileSize,
         int pad,
-        const std::function<void(int)>& onProgress,
+        const std::function<void(int, int, int)>& onProgress,
         std::atomic<bool>& cancelFlag
     );
 
     // Scaled 1x/2x/4x upscaling + TopazParams polish on RGBA8888 buffers.
     // outRgba must be pre-allocated with size (width * scale) * (height * scale) * 4 bytes.
+    // onProgress receives (percent, completedTiles, totalTiles).
     // Returns: 0 = success, 1 = cancelled, -1 = error
     int upscaleScaledRgba(
         const uint8_t* inRgba,
@@ -51,7 +58,7 @@ public:
         const TopazParams& params,
         int tileSize,
         int pad,
-        const std::function<void(int)>& onProgress,
+        const std::function<void(int, int, int)>& onProgress,
         std::atomic<bool>& cancelFlag
     );
 
@@ -59,6 +66,7 @@ private:
     ncnn::Net net_;
     bool initialized_ = false;
     bool useVulkan_ = false;
+    std::string loadedModelKey_;
     static constexpr int kScale = 4;
 };
 
